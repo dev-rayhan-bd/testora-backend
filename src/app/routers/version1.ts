@@ -18,6 +18,7 @@ import couponRouter from '../modules/coupon/coupon.route';
 import shippingRouter from '../modules/shipping/shipping.route';
 import categoryRouter from '../modules/category/category.route';
 import subscriptionRouter from '../modules/subscription/subscription.routes';
+import notificationRouter from '../modules/notification/notification.route';
 
 const routersVersionOne = express.Router();
 
@@ -158,6 +159,14 @@ const appRouters = [
   {
     path: '/passage',
     router: passageRouter,
+  },
+  {
+    path: '/notification',
+    router: notificationRouter,
+  },
+  {
+    path: '/notifications',
+    router: notificationRouter,
   },
 
 ];
