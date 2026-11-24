@@ -80,5 +80,22 @@ userRouter.get(
   userController.getUserProfile,
 );
 
+userRouter.patch(
+  '/fcm-token',
+  authMiddleware(USER_ROLE.STUDENT, USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN),
+  validateRequest({
+    body: userValidationZodSchema.updateFcmTokenSchema,
+  }),
+  userController.updateFcmToken,
+);
+
+userRouter.post(
+  '/test-push-notification',
+  authMiddleware(USER_ROLE.STUDENT, USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN),
+  validateRequest({
+    body: userValidationZodSchema.testPushNotificationSchema,
+  }),
+  userController.testPushNotification,
+);
 
 export default userRouter;

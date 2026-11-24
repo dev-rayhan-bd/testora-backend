@@ -6,6 +6,7 @@ import dns from 'dns';
 import { initializeQuizCrons } from './helpers/quizcron';
 import { connectSocket } from './socket/connectSocket';
 import seedingAdmin from './utilities/seeding';
+import { initFirebase } from './helpers/firebaseNotification';
 
 let server: HTTPServer;
 dns.setServers(["1.1.1.1", "8.8.8.8"]);
@@ -20,6 +21,7 @@ const runServer = async () => {
     await mongoose.connect(config.mongodb_url as string);
     console.log('\x1b[32mDatabase has been connected successfully\x1b[0m');
 
+    initFirebase();
     initializeQuizCrons();
 
     const host = '0.0.0.0';

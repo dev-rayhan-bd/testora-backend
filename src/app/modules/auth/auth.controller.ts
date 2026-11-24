@@ -145,6 +145,17 @@ const getNewAccessTokenByRefreshToken = asyncHandler(async (req: Request, res: R
   });
 });
 
+const logout = asyncHandler(async (req: Request, res: Response) => {
+  const result = await userAuthService.logout(req.user._id);
+
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Logged out successfully',
+    data: result,
+  });
+});
+
 export const authController = {
   loginWithCredential,
   loginWithOAuth,
@@ -156,4 +167,5 @@ export const authController = {
   sendResetPasswordOtpAgain,
   changePassword,
   getNewAccessTokenByRefreshToken,
+  logout,
 };

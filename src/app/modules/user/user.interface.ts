@@ -36,6 +36,7 @@ export interface IUser extends Document {
   provider?: TProvider;
   isSocialLogin: boolean;
   status: TUserStatus;
+  fcmToken?: string | null;
   disabledAt: Date | null;
   deletedAt?: Date | null;
   createdAt?: Date;

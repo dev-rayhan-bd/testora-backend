@@ -88,6 +88,26 @@ const getUserPlanIntoDb = asyncHandler(async (req: Request, res: Response) => {
   });
 });
 
+const updateFcmToken = asyncHandler(async (req: Request, res: Response) => {
+  const result = await userService.updateFcmToken(req.user._id, req.body.fcmToken);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'FCM token updated successfully',
+    data: result,
+  });
+});
+
+const testPushNotification = asyncHandler(async (req: Request, res: Response) => {
+  const result = await userService.testPushNotification(req.user, req.body);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Push notification sent successfully',
+    data: result,
+  });
+});
+
 export const userController = {
   createAccountIntoDb,
   choosePlanIntoDb,
@@ -96,4 +116,6 @@ export const userController = {
   changeLanguageIntoDb,
   updateUserProfileImage,
   getUserProfile,
+  updateFcmToken,
+  testPushNotification,
 };

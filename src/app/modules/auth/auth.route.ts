@@ -88,4 +88,10 @@ authRouter.patch(
 
 authRouter.post('/refresh-token', authController.getNewAccessTokenByRefreshToken);
 
+authRouter.post(
+  '/logout',
+  authMiddleware(USER_ROLE.STUDENT, USER_ROLE.SUPER_ADMIN, USER_ROLE.ADMIN),
+  authController.logout,
+);
+
 export default authRouter;

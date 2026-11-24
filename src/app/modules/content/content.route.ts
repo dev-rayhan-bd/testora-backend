@@ -10,17 +10,17 @@ const contentRouter = Router();
 
 contentRouter.post(
   '/create-or-update',
-  authMiddleware(USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN, USER_ROLE.STUDENT),
+  authMiddleware(USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN),
   validateRequest({
     body: contentZodValidation.createOrUpdatePageSchema,
   }),
   ContentController.createContentOrUpdate,
 );
 
-// getAllContent
-contentRouter.get('/retrieve', authMiddleware(USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN), ContentController.getAllContent);
+// getAllContent (Public - no auth required)
+contentRouter.get('/retrieve', ContentController.getAllContent);
 
-// getContentByType
-contentRouter.get('/retrieve/:type', authMiddleware(USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN,USER_ROLE.STUDENT), ContentController.getContentByType);
+// getContentByType (Public - no auth required for privacy-policy, terms-and-condition, about-us, etc.)
+contentRouter.get('/retrieve/:type', ContentController.getContentByType);
 
 export default contentRouter;

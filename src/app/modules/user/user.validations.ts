@@ -63,6 +63,7 @@ const createAuthSchema = z.object({
     .min(3, 'City must be at least 3 characters long')
     .max(100, 'City cannot exceed 100 characters'),
 
+    fcmToken: z.string({ message: 'FCM token must be a string' }).optional(),
 });
 
 const createSocialAuthSchema = z.object({
@@ -77,7 +78,19 @@ const createSocialAuthSchema = z.object({
 
   fcmToken: z.string({
     message: 'FCM token must be a string',
-  }),
+  }).optional(),
+});
+
+const updateFcmTokenSchema = z.object({
+  fcmToken: z.string({
+    message: 'FCM token must be a string',
+  }).min(1, 'FCM token cannot be empty'),
+});
+
+const testPushNotificationSchema = z.object({
+  title: z.string().optional().default('Testora Notification'),
+  body: z.string().optional().default('This is a test notification from Testora!'),
+  fcmToken: z.string().optional(),
 });
 
 
@@ -133,6 +146,14 @@ export type TUserProfileUpdatePayload = z.infer<
   typeof updateUserProfileSchema
 >;
 
+export type TUpdateFcmTokenPayload = z.infer<
+  typeof updateFcmTokenSchema
+>;
+
+export type TTestPushNotificationPayload = z.infer<
+  typeof testPushNotificationSchema
+>;
+
 export type TRegistrationPayload = z.infer<
   typeof createAuthSchema
 >;
@@ -141,7 +162,9 @@ const userValidationZodSchema = {
   createSocialAuthSchema,
   updateUserProfileSchema,
   updateUserLocationSchema,
-  updateUserLanguageSchema
+  updateUserLanguageSchema,
+  updateFcmTokenSchema,
+  testPushNotificationSchema,
 };
 
 export default userValidationZodSchema;

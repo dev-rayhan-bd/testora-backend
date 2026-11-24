@@ -36,3 +36,5 @@ branch_structure.json
 .gitignore
 .vercel
 .env
+firebase-config.json
+*firebase*.json

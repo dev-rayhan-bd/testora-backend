@@ -78,6 +78,10 @@ export const userSchema = new Schema<IUser>(
       ref: 'Subscription',
       default: null
     },
+    fcmToken: {
+      type: String,
+      default: null,
+    },
     disabledAt: {
       type: Date,
       default: null

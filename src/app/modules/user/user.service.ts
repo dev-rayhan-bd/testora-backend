@@ -10,6 +10,7 @@ import { USER_ROLE, USER_STATUS } from './user.constant';
 import { IUser, TProfileImage } from './user.interface';
 import User from './user.model';
 import Faculty from '../faculty/faculty.model';
+import { sendPushNotificationToToken } from '../../../helpers/firebaseNotification';
 import { TRegistrationPayload, TUserLanguagePayload, TUserProfileUpdatePayload } from './user.validations';
 
 // create account
@@ -23,6 +24,9 @@ const createAccount = async (payload: TRegistrationPayload) => {
       existingUser.status = USER_STATUS.ACTIVE;
       existingUser.password = payload.password;
       existingUser.verification.emailVerifiedAt = null; // reset verification
+      if (payload.fcmToken) {
+        existingUser.fcmToken = payload.fcmToken;
+      }
 
       try {
         await sendVerificationOtp(existingUser._id, payload.email);
@@ -45,6 +49,10 @@ const createAccount = async (payload: TRegistrationPayload) => {
     }
 
     if (!existingUser.verification.emailVerifiedAt) {
+      if (payload.fcmToken) {
+        existingUser.fcmToken = payload.fcmToken;
+        await existingUser.save();
+      }
       await sendVerificationOtp(existingUser._id, payload.email);
       return { status: 'UNVERIFIED' };
     }
@@ -55,6 +63,7 @@ const createAccount = async (payload: TRegistrationPayload) => {
   // Create user without saving to DB first
   const newUser = new User({
     ...payload,
+    fcmToken: payload.fcmToken || null,
     avatar: randomUserImage(),
     role: USER_ROLE.STUDENT,
     status: USER_STATUS.ACTIVE,
@@ -201,6 +210,42 @@ const getUserPlan = async (user: IUser) => {
   };
 };
 
+const updateFcmToken = async (userId: Types.ObjectId | string, fcmToken: string) => {
+  const user = await User.findByIdAndUpdate(userId, { fcmToken }, { new: true });
+  if (!user) {
+    throw new BadRequestError('User not found');
+  }
+  return { fcmToken: user.fcmToken };
+};
+
+const testPushNotification = async (
+  currentUser: IUser,
+  payload: { title?: string; body?: string; fcmToken?: string }
+) => {
+  const targetToken = payload.fcmToken || currentUser.fcmToken;
+  if (!targetToken) {
+    throw new BadRequestError(
+      'No FCM token found. Please provide fcmToken or update your account token first.'
+    );
+  }
+
+  const result = await sendPushNotificationToToken({
+    fcmToken: targetToken,
+    userId: currentUser._id,
+    title: payload.title || 'Testora Notification',
+    body: payload.body || 'This is a test notification from Testora!',
+    data: {
+      type: 'TEST_NOTIFICATION',
+      sentAt: new Date().toISOString(),
+    },
+  });
+
+  if (!result.success) {
+    throw new BadRequestError(result.error || 'Failed to deliver push notification');
+  }
+
+  return result;
+};
 
 export const userService = {
   createAccount,
@@ -210,4 +255,6 @@ export const userService = {
   updateUserProfileImage,
   updateUserProfile,
   getUserProfile,
+  updateFcmToken,
+  testPushNotification,
 };

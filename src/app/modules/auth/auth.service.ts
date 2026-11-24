@@ -1,4 +1,5 @@
 import { OAuth2Client } from 'google-auth-library';
+import { Types } from 'mongoose';
 import config from '../../../config';
 
 import otpMailTemplate from '../../../mailTemplate/otpMailTemplate';
@@ -11,6 +12,7 @@ import jwtHelpers from '../../../helpers/jwtHelpers';
 import OtpToken from '../otpToken/otp.token.model';
 import { USER_ROLE, USER_STATUS } from '../user/user.constant';
 import { IUser } from '../user/user.interface';
+import User from '../user/user.model';
 import { userRepository } from '../user/user.repository';
 import { jwtPayload, socialLoginPayload } from './auth.interface';
 import { sendVerificationOtp } from './auth.utils';
@@ -64,6 +66,10 @@ const loginWithCredential = async (credential: TLoginPayload) => {
   if (user.status === USER_STATUS.DISABLED) {
     user.status = USER_STATUS.ACTIVE;
     user.disabledAt = null;
+  }
+
+  if (credential.fcmToken) {
+    user.fcmToken = credential.fcmToken;
   }
 
   await user.save()
@@ -120,6 +126,9 @@ const loginWithOAuth = async (credential: socialLoginPayload) => {
     if (!user) {
       throw new BadRequestError('Failed to create user');
     }
+    if (credential.fcmToken) {
+      user.fcmToken = credential.fcmToken;
+    }
     user.verification.emailVerifiedAt = new Date();
     user.status = USER_STATUS.ACTIVE;
     user.isSocialLogin = true;
@@ -137,6 +146,11 @@ const loginWithOAuth = async (credential: socialLoginPayload) => {
   }
   if (user.status !== USER_STATUS.ACTIVE) {
     throw new UnauthorizedError('Unauthorized Access');
+  }
+
+  if (credential.fcmToken) {
+    user.fcmToken = credential.fcmToken;
+    await user.save();
   }
 
   if (user.role === USER_ROLE.STUDENT) {
@@ -180,7 +194,9 @@ const verifyAccountByOtp = async (email: string, otp: string, fcmToken?: string)
     throw new BadRequestError('OTP is incorrect');
   }
 
-  // console.log("fcmToken", fcmToken)
+  if (fcmToken) {
+    user.fcmToken = fcmToken;
+  }
 
   // Mark user as verified
   user.verification.emailVerifiedAt = new Date();
@@ -523,6 +539,11 @@ const generateNewAccessTokenByRefreshToken = async (refreshToken: string) => {
   return tokens;
 };
 
+const logout = async (userId: string | Types.ObjectId) => {
+  await User.findByIdAndUpdate(userId, { fcmToken: null });
+  return null;
+};
+
 export const userAuthService = {
   loginWithCredential,
   loginWithOAuth,
@@ -534,4 +555,5 @@ export const userAuthService = {
   resetPassword,
   resetPasswordOtpAgain,
   generateNewAccessTokenByRefreshToken,
+  logout,
 };
