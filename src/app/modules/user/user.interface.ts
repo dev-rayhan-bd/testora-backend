@@ -18,6 +18,8 @@ export interface registerSocialPayload {
 export interface IUser extends Document {
   _id: Types.ObjectId;
   email: string;
+  firstName?: string;
+  lastName?: string;
   fullName: string;
   avatar?: string;
   password: string;

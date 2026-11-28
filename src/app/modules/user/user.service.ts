@@ -13,8 +13,30 @@ import Faculty from '../faculty/faculty.model';
 import { sendPushNotificationToToken } from '../../../helpers/firebaseNotification';
 import { TRegistrationPayload, TUserLanguagePayload, TUserProfileUpdatePayload } from './user.validations';
 
+// Helper to keep firstName, lastName, and fullName in sync
+const resolveNames = (input: { firstName?: string; lastName?: string; fullName?: string }) => {
+  let firstName = input.firstName?.trim() || undefined;
+  let lastName = input.lastName?.trim() || undefined;
+  let fullName = input.fullName?.trim() || undefined;
+
+  if ((firstName || lastName) && !fullName) {
+    fullName = [firstName, lastName].filter(Boolean).join(' ').trim();
+  } else if (fullName && !firstName && !lastName) {
+    const parts = fullName.split(/\s+/);
+    firstName = parts[0] || '';
+    lastName = parts.slice(1).join(' ') || '';
+  }
+
+  return { firstName, lastName, fullName };
+};
+
 // create account
 const createAccount = async (payload: TRegistrationPayload) => {
+  const { firstName, lastName, fullName } = resolveNames(payload);
+  if (!fullName) {
+    throw new BadRequestError('Full name or first/last name is required');
+  }
+
   const existingUser = await User.findOne({ email: payload.email }).select('+password');
 
   if (existingUser) {
@@ -23,6 +45,9 @@ const createAccount = async (payload: TRegistrationPayload) => {
       existingUser.deletedAt = null;
       existingUser.status = USER_STATUS.ACTIVE;
       existingUser.password = payload.password;
+      existingUser.fullName = fullName;
+      if (firstName !== undefined) existingUser.firstName = firstName;
+      if (lastName !== undefined) existingUser.lastName = lastName;
       existingUser.verification.emailVerifiedAt = null; // reset verification
       if (payload.fcmToken) {
         existingUser.fcmToken = payload.fcmToken;
@@ -63,6 +88,9 @@ const createAccount = async (payload: TRegistrationPayload) => {
   // Create user without saving to DB first
   const newUser = new User({
     ...payload,
+    firstName: firstName || null,
+    lastName: lastName || null,
+    fullName,
     fcmToken: payload.fcmToken || null,
     avatar: randomUserImage(),
     role: USER_ROLE.STUDENT,
@@ -141,26 +169,44 @@ const updateUserLanguage = async (user: IUser, payload: TUserLanguagePayload) =>
 };
 
 const updateUserProfile = async (user: IUser, payload: TUserProfileUpdatePayload) => {
-  console.log({ payload })
+  const updateData: any = { ...payload };
+  if (payload.firstName !== undefined || payload.lastName !== undefined || payload.fullName !== undefined) {
+    const mergedFirst = payload.firstName !== undefined ? payload.firstName : user.firstName;
+    const mergedLast = payload.lastName !== undefined ? payload.lastName : user.lastName;
+    const names = resolveNames({
+      firstName: mergedFirst,
+      lastName: mergedLast,
+      fullName: payload.fullName,
+    });
+    if (names.firstName !== undefined) updateData.firstName = names.firstName;
+    if (names.lastName !== undefined) updateData.lastName = names.lastName;
+    if (names.fullName !== undefined) updateData.fullName = names.fullName;
+  }
+
   const result = await User.findByIdAndUpdate(
     user._id,
-    { $set: payload },
+    { $set: updateData },
     { new: true }
   );
+  const split = resolveNames({ fullName: result?.fullName });
   return {
+    firstName: result?.firstName ?? split.firstName ?? "",
+    lastName: result?.lastName ?? split.lastName ?? "",
     fullName: result?.fullName,
     email: result?.email,
     city: result?.city,
     avatar: result?.avatar,
     plan: result?.plan,
-
   };
 };
 
 const getUserProfile = async (user: IUser) => {
   const entitlements = await getUserEntitlements(user);
+  const split = resolveNames({ fullName: user.fullName });
 
   return {
+    firstName: user.firstName ?? split.firstName ?? "",
+    lastName: user.lastName ?? split.lastName ?? "",
     fullName: user.fullName,
     email: user.email,
     city: user.city,
@@ -170,6 +216,7 @@ const getUserProfile = async (user: IUser) => {
     planStatus: entitlements.planStatus,
     purchasedPlans: entitlements.purchasedPlans,
     purchasedFaculties: entitlements.purchasedFaculties,
+    purchasedPrograms: entitlements.purchasedFaculties,
     subscriptionExpiresAt: entitlements.subscriptionExpiresAt,
   };
 };

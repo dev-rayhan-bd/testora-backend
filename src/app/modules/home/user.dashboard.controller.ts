@@ -68,7 +68,7 @@ const getPlatformStats = asyncHandler(async (req: Request, res: Response) => {
 });
 
 const getStudyProgress = asyncHandler(async (req: Request, res: Response) => {
-    const result = await userDashboardService.getStudyProgress(req.user);
+    const result = await userDashboardService.getStudyProgress(req.user, req.query);
     sendResponse(res, {
         statusCode: StatusCodes.OK,
         success: true,

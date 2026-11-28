@@ -331,9 +331,13 @@ const getAllAdditionalTests = async (input: {
 // get year range for all tests respecting active plan & faculty entitlements
 const getYearRange = async (plan: string, user?: IUser, faculty?: string) => {
   console.log({ plan, faculty });
-  const matchQuery: any = {
+  const currentYear = new Date().getFullYear();
+  const matchQuery: Record<string, unknown> = {
     examType: plan,
     isActive: true,
+    status: "published",
+    totalQuestions: { $gt: 0 },
+    year: { $lte: currentYear, $gte: 2000 },
   };
 
   let resolvedFacultyId: string | null = null;
@@ -358,21 +362,19 @@ const getYearRange = async (plan: string, user?: IUser, faculty?: string) => {
     },
     {
       $group: {
-        _id: {
-          year: "$year",
-          access: "$access",
-        },
+        _id: "$year",
+        accesses: { $addToSet: "$access" },
       },
     },
     {
       $project: {
         _id: 0,
-        year: "$_id.year",
-        access: "$_id.access",
+        year: "$_id",
+        accesses: 1,
       },
     },
     {
-      $sort: { year: 1, access: 1 },
+      $sort: { year: -1 },
     },
   ]);
 
@@ -386,11 +388,15 @@ const getYearRange = async (plan: string, user?: IUser, faculty?: string) => {
     : false;
 
   return result.map((item: any) => {
-    const isFree = item.access === "free" || isEntitled;
+    const accesses: string[] = item.accesses || [];
+    const hasFree = accesses.includes("free") || isEntitled;
+    const hasPremium = accesses.includes("premium") && !isEntitled;
     return {
       year: item.year,
-      access: isFree ? "free" : "premium",
-      isLock: !isFree,
+      access: hasFree ? "free" : "premium",
+      isLock: !hasFree,
+      hasFree,
+      hasPremium,
     };
   });
 };

@@ -14,6 +14,16 @@ export const userSchema = new Schema<IUser>(
       lowercase: true,
       trim: true,
     },
+    firstName: {
+      type: String,
+      trim: true,
+      default: null,
+    },
+    lastName: {
+      type: String,
+      trim: true,
+      default: null,
+    },
     fullName: {
       type: String,
       required: true,

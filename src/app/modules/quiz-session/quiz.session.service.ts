@@ -232,6 +232,8 @@ const getMandatorySubjects = async (user: IUser, testId: string) => {
   const mapSubject = (sub: any) => ({
     _id: sub._id,
     name: user.language === 'english' ? (sub.nameInEnglish || sub.name) : (sub.nameInAlbanian || sub.name),
+    nameEn: sub.nameInEnglish || sub.name,
+    nameSq: sub.nameInAlbanian || sub.name,
     questionCount: countMap.get(sub._id.toString()) ?? 0,
   });
 
@@ -489,22 +491,24 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
   }
 
   // If year is specified and user has no active entitlement for this plan
-  if (year) {
-    const isEntitledForPlan = entitlements.purchasedPlans.includes(user.plan as string);
-    if (!entitlements.hasActiveSubscription || !isEntitledForPlan) {
-      const freeTestForYear = await Test.findOne({
-        examType: user.plan as any,
-        year: Number(year),
-        access: "free",
-        isActive: true,
-      });
-      if (!freeTestForYear) {
-        throw new ForbiddenError("Upgrade your plan to access this content.");
-      }
+  const isPremium = isUserEntitledToTest(entitlements, {
+    access: "premium",
+    examType: user.plan as string,
+    faculty: facultyId || user.faculty,
+  });
+
+  if (year && !isPremium) {
+    const freeTestForYear = await Test.findOne({
+      examType: user.plan as any,
+      year: Number(year),
+      access: "free",
+      status: "published",
+      isActive: true,
+    });
+    if (!freeTestForYear) {
+      throw new ForbiddenError("Upgrade your plan to access this content.");
     }
   }
-
-  const isPremium = entitlements.hasActiveSubscription && entitlements.purchasedPlans.includes(user.plan as string);
 
   // ── Seen questions — completed + expired থেকে ──
   const seenAgg = await QuizSession.aggregate([
@@ -530,14 +534,31 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
     isActive: true,
   };
 
-  // if premium has not free questions
-  if (!isPremium) baseFilter.access = "free";
   if (year) baseFilter.year = Number(year);
   if (facultyId) baseFilter.faculty = new Types.ObjectId(facultyId);
   if (departmentIds?.length) {
     baseFilter.departments = {
       $in: departmentIds.map((id: string) => new Types.ObjectId(id)),
     };
+  }
+
+  // Enforce Free/Premium based on Test access (a question in a Premium-only test is NOT free)
+  const accessFilter: Record<string, unknown> = { ...baseFilter };
+  if (!isPremium) {
+    const freeTests = await Test.find({
+      examType: user.plan as any,
+      access: "free",
+      status: "published",
+      isActive: true,
+    })
+      .select("_id")
+      .lean();
+    const freeTestIds = freeTests.map((t) => t._id);
+
+    accessFilter.$or = [
+      { testIds: { $in: freeTestIds } },
+      { testIds: { $size: 0 }, access: "free" },
+    ];
   }
 
   // ── every subject different query ──
@@ -556,7 +577,7 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
     let qs = await Question.aggregate([
       {
         $match: {
-          ...baseFilter,
+          ...accessFilter,
           subject: subjectId,
           _id: { $nin: seenIds },
         },
@@ -573,7 +594,7 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
       const seenFallback = await Question.aggregate([
         {
           $match: {
-            ...baseFilter,
+            ...accessFilter,
             subject: subjectId,
             _id: { $nin: alreadyPickedIds },
           },
@@ -590,6 +611,16 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
   }
 
   if (allQuestions.length === 0) {
+    if (!isPremium) {
+      const subjectObjectIds = subjectIds.map((id: string) => new Types.ObjectId(id));
+      const premiumExists = await Question.exists({
+        ...baseFilter,
+        subject: { $in: subjectObjectIds },
+      });
+      if (premiumExists) {
+        throw new ForbiddenError("Upgrade your plan to access this content.");
+      }
+    }
     throw new NotFoundError("No questions available for the selected filters.");
   }
 
@@ -725,7 +756,7 @@ const completeQuiz = async (sessionId: string, user: IUser) => {
   // ── subject-wise breakdown — "Results by subject" ──
   const subjectResultMap = new Map
     <string,
-      { subjectId: Types.ObjectId; name: string; correct: number; total: number }
+      { subjectId: Types.ObjectId; name: string; nameEn: string; nameSq: string; correct: number; total: number }
     >();
 
   for (const q of session.questionSubjectMap) {
@@ -737,6 +768,8 @@ const completeQuiz = async (sessionId: string, user: IUser) => {
       subjectResultMap.set(key, {
         subjectId: subjectDoc._id ?? subjectDoc,
         name: subjectName,
+        nameEn: subjectDoc.nameInEnglish || subjectDoc.name || "",
+        nameSq: subjectDoc.nameInAlbanian || subjectDoc.name || "",
         correct: 0,
         total: 0,
       });
@@ -858,7 +891,14 @@ const getQuestionReview = async (
     explanationImage: expImg,
     subjectId: subjDoc?._id ?? null,
     subjectName,
-    subject: subjDoc ? { _id: subjDoc._id, name: subjectName } : null,
+    subject: subjDoc
+      ? {
+          _id: subjDoc._id,
+          name: subjectName,
+          nameEn: subjDoc.nameInEnglish || subjDoc.name,
+          nameSq: subjDoc.nameInAlbanian || subjDoc.name,
+        }
+      : null,
     selectedOptionIndex: attempt?.selectedOptionIndex ?? null,
     status: !attempt
       ? "unanswered"
@@ -1027,7 +1067,7 @@ const getQuizResult = async (sessionId: string, user: IUser) => {
 
   const subjectResultMap = new Map<
     string,
-    { subjectId: Types.ObjectId; name: string; correct: number; total: number }
+    { subjectId: Types.ObjectId; name: string; nameEn: string; nameSq: string; correct: number; total: number }
   >();
 
   for (const q of session.questionSubjectMap) {
@@ -1042,6 +1082,8 @@ const getQuizResult = async (sessionId: string, user: IUser) => {
       subjectResultMap.set(key, {
         subjectId: subjectDoc?._id ?? subjectDoc,
         name: subjectName,
+        nameEn: subjectDoc?.nameInEnglish || subjectDoc?.name || "",
+        nameSq: subjectDoc?.nameInAlbanian || subjectDoc?.name || "",
         correct: 0,
         total: 0,
       });
@@ -1158,6 +1200,16 @@ const getPracticeAvailability = async (
     }
   }
 
+  const freeTests = await Test.find({
+    examType,
+    access: "free",
+    status: "published",
+    isActive: true,
+  })
+    .select("_id")
+    .lean();
+  const freeTestIds = freeTests.map((t) => t._id);
+
   const agg = await Question.aggregate([
     { $match: matchQuery },
     {
@@ -1165,7 +1217,35 @@ const getPracticeAvailability = async (
         _id: { subject: "$subject", year: "$year" },
         totalCount: { $sum: 1 },
         freeCount: {
-          $sum: { $cond: [{ $eq: ["$access", "free"] }, 1, 0] },
+          $sum: {
+            $cond: [
+              {
+                $or: [
+                  {
+                    $gt: [
+                      {
+                        $size: {
+                          $setIntersection: [
+                            { $ifNull: ["$testIds", []] },
+                            freeTestIds,
+                          ],
+                        },
+                      },
+                      0,
+                    ],
+                  },
+                  {
+                    $and: [
+                      { $eq: [{ $size: { $ifNull: ["$testIds", []] } }, 0] },
+                      { $eq: ["$access", "free"] },
+                    ],
+                  },
+                ],
+              },
+              1,
+              0,
+            ],
+          },
         },
       },
     },
@@ -1197,6 +1277,8 @@ const getPracticeAvailability = async (
     {
       subjectId: Types.ObjectId;
       name: string;
+      nameEn?: string;
+      nameSq?: string;
       slug: string;
       totalCount: number;
       freeCount: number;
@@ -1224,6 +1306,8 @@ const getPracticeAvailability = async (
       subjectAvailabilityMap.set(subjIdStr, {
         subjectId: subjDoc._id,
         name,
+        nameEn: subjDoc.nameInEnglish || subjDoc.name,
+        nameSq: subjDoc.nameInAlbanian || subjDoc.name,
         slug: subjDoc.slug,
         totalCount: 0,
         freeCount: 0,

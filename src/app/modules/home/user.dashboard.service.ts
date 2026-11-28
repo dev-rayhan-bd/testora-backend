@@ -498,13 +498,18 @@ const getRecentActivity = async (user: IUser) => {
   return { activities: result };
 };
 
-const getStudyProgress = async (user: IUser) => {
+const getStudyProgress = async (user: IUser, query: Record<string, unknown> = {}) => {
   const sevenDaysAgo = new Date();
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
+  const selectedCategory =
+    (query.examType as string) ||
+    (query.category as string) ||
+    (user.plan as string);
+
   const allCompleted = await QuizSession.find({
     user: user._id,
-    examType: user.plan as TExamTypes,
+    ...(selectedCategory ? { examType: selectedCategory as TExamTypes } : {}),
     status: QUIZ_STATUS.COMPLETED,
   })
     .select("totalQuestions correctCount incorrectCount durationSeconds startedAt completedAt")
@@ -513,6 +518,7 @@ const getStudyProgress = async (user: IUser) => {
   let totalQuestionsPracticed = 0;
   let totalCorrectAnswers = 0;
   let totalStudyTimeSeconds = 0;
+  let bestScorePercent = 0;
 
   let last7Questions = 0;
   let last7Correct = 0;
@@ -522,6 +528,11 @@ const getStudyProgress = async (user: IUser) => {
   for (const s of allCompleted as any[]) {
     const qCount = s.totalQuestions || 0;
     const cCount = s.correctCount || 0;
+    const sessionScore = qCount > 0 ? Math.round((cCount / qCount) * 100) : 0;
+    if (sessionScore > bestScorePercent) {
+      bestScorePercent = sessionScore;
+    }
+
     const elapsed =
       s.completedAt && s.startedAt
         ? Math.max(
@@ -551,8 +562,11 @@ const getStudyProgress = async (user: IUser) => {
       : 0;
 
   return {
-    totalQuestionsPracticed,
+    category: selectedCategory || null,
+    quizzesTaken: allCompleted.length,
     questionsPracticed: totalQuestionsPracticed,
+    bestScorePercent,
+    totalQuestionsPracticed,
     totalCorrectAnswers,
     correctAnswers: totalCorrectAnswers,
     accuracyPercent,

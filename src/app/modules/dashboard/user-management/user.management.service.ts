@@ -87,6 +87,8 @@ const getAllUsers = async (query: Record<string, unknown>) => {
         andConditions.push({
             $or: [
                 { fullName: { $regex: searchTerm, $options: 'i' } },
+                { firstName: { $regex: searchTerm, $options: 'i' } },
+                { lastName: { $regex: searchTerm, $options: 'i' } },
                 { email: { $regex: searchTerm, $options: 'i' } },
             ],
         });

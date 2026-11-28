@@ -138,6 +138,8 @@ const getSubjectsOrDepartmentsByExamType = async (user:IUser) => {
         return subjects.map(subject => ({
             subjectId: subject._id,
             name: user.language === USER_LANGUAGES.ENGLISH ? subject.nameInEnglish : subject.nameInAlbanian,
+            nameEn: subject.nameInEnglish || subject.name,
+            nameSq: subject.nameInAlbanian || subject.name,
             slug: subject.slug,
             isElective: subject.isElective
         }));
@@ -161,7 +163,7 @@ const getSubjectsByDepartments = async (user: IUser,departments: Types.ObjectId[
 
     const subjects = await Department.find({ _id: { $in: departmentIds } }).populate('subjects');
 
-    const result: { subjectId: Types.ObjectId; name: string; slug: string }[] = [];
+    const result: { subjectId: Types.ObjectId; name: string; nameEn: string; nameSq: string; slug: string }[] = [];
 
     const seenSubjectIds = new Set<string>();
 
@@ -176,6 +178,8 @@ const getSubjectsByDepartments = async (user: IUser,departments: Types.ObjectId[
                     result.push({
                         subjectId: subject._id,
                         name: user.language === USER_LANGUAGES.ENGLISH ? subject.nameInEnglish : subject.nameInAlbanian,
+                        nameEn: subject.nameInEnglish || subject.name,
+                        nameSq: subject.nameInAlbanian || subject.name,
                         slug: subject.slug
                     });
                 }

@@ -3,6 +3,16 @@ import { USER_LANGUAGES } from '../../../interfaces';
 
 
 const createAuthSchema = z.object({
+  firstName: z
+    .string()
+    .min(1, 'First name must be at least 1 character long')
+    .max(30, 'First name cannot exceed 30 characters')
+    .optional(),
+  lastName: z
+    .string()
+    .min(1, 'Last name must be at least 1 character long')
+    .max(30, 'Last name cannot exceed 30 characters')
+    .optional(),
   fullName: z
     .string({
       error: (issue) => {
@@ -11,9 +21,10 @@ const createAuthSchema = z.object({
         return 'Invalid full name format';
       },
     })
-    .min(3, 'Full name must be at least 3 characters long')
-    .max(30, 'Full name cannot exceed 30 characters')
-    .regex(/^[\p{L}\s'-]+$/u, 'Full name can only contain letters, spaces, and hyphens'),
+    .min(2, 'Full name must be at least 2 characters long')
+    .max(60, 'Full name cannot exceed 60 characters')
+    .regex(/^[\p{L}\s'-]+$/u, 'Full name can only contain letters, spaces, and hyphens')
+    .optional(),
 
 
   email: z
@@ -96,6 +107,8 @@ const testPushNotificationSchema = z.object({
 
 
 const updateUserProfileSchema = z.object({
+  firstName: z.string().min(1).max(30).optional(),
+  lastName: z.string().min(1).max(30).optional(),
   fullName: z
     .string({
       error: (issue) => {
@@ -104,8 +117,8 @@ const updateUserProfileSchema = z.object({
         return 'Invalid full name format';
       },
     })
-    .min(3, 'Full name must be at least 3 characters long')
-    .max(30, 'Full name cannot exceed 30 characters')
+    .min(2, 'Full name must be at least 2 characters long')
+    .max(60, 'Full name cannot exceed 60 characters')
     .regex(/^[\p{L}\s'-]+$/u, 'Full name can only contain letters, spaces, and hyphens').optional(),
 
   city: z.string({
