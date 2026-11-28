@@ -552,6 +552,7 @@ const getQuestionById = async (id: string) => {
         difficultyLevel: question.difficultyLevel,
         access: question.access,
         status: question.status,
+        order: (question as any).order ?? null,
         createdAt: question.createdAt,
         subjectName: question.subject?.name ?? null,
         facultyName: question.faculty?.name ?? null,
