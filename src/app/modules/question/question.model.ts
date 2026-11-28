@@ -35,6 +35,7 @@ const QuestionSchema = new Schema<IQuestion>(
         explanation: { type: String , default: null },
         explanationImageUrl: { type: String, default: null },
         testIds: [{ type: Schema.Types.ObjectId, ref: "Test" , default:  [] }],
+        order: { type: Number, default: null },
         status: {
             type: String,
             enum: Object.values(QUERSTION_STATUS),

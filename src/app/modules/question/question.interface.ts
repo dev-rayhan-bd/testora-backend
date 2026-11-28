@@ -36,6 +36,7 @@ export interface IQuestion {
     explanationImageUrl?: string;
     status: TQuestionStatus;
     testIds: Types.ObjectId[];
+    order?: number | null;
     isActive: boolean;
     createdAt?: Date;
     updatedAt?: Date;

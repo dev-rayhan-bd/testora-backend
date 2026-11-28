@@ -1050,6 +1050,9 @@ const createQuestion = async (payload: any, files?: any) => {
             explanationImageUrl,
             correctOptionIndex: Number(qPayload.correctOptionIndex) || 0,
             year: Number(qPayload.year) || undefined,
+            ...(qPayload.order !== undefined && qPayload.order !== null && qPayload.order !== ""
+                ? { order: Number(qPayload.order) }
+                : {}),
         };
 
         if (qPayload.subject && mongoose.isValidObjectId(qPayload.subject)) {
@@ -1151,6 +1154,9 @@ const updateQuestion = async (questionId: string, payload: any, files?: any) => 
     if (payload.year) updateData.year = Number(payload.year);
     if (payload.correctOptionIndex !== undefined) {
         updateData.correctOptionIndex = Number(payload.correctOptionIndex);
+    }
+    if (payload.order !== undefined) {
+        updateData.order = payload.order === null || payload.order === "" ? null : Number(payload.order);
     }
 
     if (payload.subject && mongoose.isValidObjectId(payload.subject)) {

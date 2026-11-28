@@ -3,6 +3,7 @@ import withTransaction from "../../../helpers/withTransaction";
 import { ACCESS_TYPES, EXAM_TYPES, TAccessTypes, TEST_TYPES, TExamTypes, TTestTypes } from "../../../interfaces";
 import { BadRequestError, ForbiddenError, NotFoundError } from "../../errors/request/apiError";
 import { getUserEntitlements, isUserEntitledToTest } from "../../../helpers/entitlements";
+import { sortExamQuestionsDeterministic } from "../../../helpers/questionOrder";
 import { IUser } from "../user/user.interface";
 import Faculty from "../faculty/faculty.model";
 import Question from "../question/question.model";
@@ -218,6 +219,9 @@ const importTestsFromCsvFile = async (fileBuffer: Buffer) => {
         explanation: row.explanation,
         difficultyLevel: row.difficultyLevel,
         status: row.status,
+        order: (row as any).order !== undefined && (row as any).order !== null && (row as any).order !== ""
+          ? Number((row as any).order)
+          : index + 1,
         testIds: [createdTest._id],
         ...(row.examType === EXAM_TYPES.ENTRANCE_EXAM
           ? {
@@ -405,11 +409,13 @@ const getQuestionsByTestId = async (
   user?: IUser
 ) => {
   const rawSubjectFilter = (input.subjectId || input.subject || input.searchTerm || input.search)?.trim();
-  const page = rawSubjectFilter ? 1 : Number(input.page) || 1;
+  const page = Math.max(1, Number(input.page) || 1);
   const limit = Number(input.limit) || 20;
   const skip = (page - 1) * limit;
 
-  const test = await Test.findById(testId).select("title examType access faculty").lean();
+  const test = await Test.findById(testId)
+    .select("title examType access faculty subjects mandatorySubjects electiveSubjects")
+    .lean();
   if (!test) throw new NotFoundError("Test not found");
 
   // Entitlement guard for premium tests
@@ -463,121 +469,21 @@ const getQuestionsByTestId = async (
     }
   }
 
-  const aggregatePipeline: any[] = [
-    { $match: matchQuery },
+  const allMatchingQuestions = await Question.find(matchQuery)
+    .populate("subject", "_id name nameInEnglish nameInAlbanian slug")
+    .populate("passage", "_id passageCode title content passageImageUrl")
+    .lean();
 
-    // passage group একসাথে, subject অনুযায়ী sort
-    {
-      $sort: {
-        subject: 1,
-        passage: 1,
-        year: -1,
-        _id: 1,
-      },
-    },
-
-    // passage populate
-    {
-      $lookup: {
-        from: "passages",
-        localField: "passage",
-        foreignField: "_id",
-        as: "passageDetails",
-      },
-    },
-    {
-      $unwind: {
-        path: "$passageDetails",
-        preserveNullAndEmptyArrays: true,
-      },
-    },
-
-    // subject populate
-    {
-      $lookup: {
-        from: "subjects",
-        localField: "subject",
-        foreignField: "_id",
-        as: "subjectDetails",
-      },
-    },
-    {
-      $unwind: {
-        path: "$subjectDetails",
-        preserveNullAndEmptyArrays: true,
-      },
-    },
-
-    // total count + paginated data
-    {
-      $facet: {
-        metadata: [{ $count: "total" }],
-        data: [
-          { $skip: skip },
-          { $limit: limit },
-          {
-            $project: {
-              _id: 0,
-              questionId: "$_id",
-              questionText: 1,
-              options: 1,
-              questionImageUrl: { $ifNull: ["$questionImageUrl", null] },
-              questionImage: { $ifNull: ["$questionImageUrl", null] },
-              imageUrl: { $ifNull: ["$questionImageUrl", null] },
-              year: 1,
-              correctOptionIndex: 1,
-              explanation: 1,
-              explanationImageUrl: { $ifNull: ["$explanationImageUrl", null] },
-              explanationImage: { $ifNull: ["$explanationImageUrl", null] },
-              subject: {
-                $cond: {
-                  if: { $gt: [{ $ifNull: ["$subjectDetails", 0] }, 0] },
-                  then: {
-                    _id: "$subjectDetails._id",
-                    name: "$subjectDetails.name",
-                    nameInEnglish: "$subjectDetails.nameInEnglish",
-                    nameInAlbanian: "$subjectDetails.nameInAlbanian",
-                    slug: "$subjectDetails.slug",
-                  },
-                  else: null,
-                },
-              },
-              passageRaw: {
-                $cond: {
-                  if: { $gt: [{ $ifNull: ["$passageDetails", 0] }, 0] },
-                  then: {
-                    _id: "$passageDetails._id",
-                    passageCode: "$passageDetails.passageCode",
-                    title: "$passageDetails.title",
-                    content: "$passageDetails.content",
-                    passageImageUrl: "$passageDetails.passageImageUrl",
-                  },
-                  else: null,
-                },
-              },
-            },
-          },
-        ],
-      },
-    },
-  ];
-
-  const aggregationResult = await Question.aggregate(aggregatePipeline);
-  const rawQuestions = aggregationResult[0]?.data || [];
-  const total = aggregationResult[0]?.metadata[0]?.total || 0;
-
-  // ── Dynamic questionRange ──
-  const allPassagePositions = await Question.aggregate([
-    { $match: matchQuery },
-    { $sort: { subject: 1, passage: 1, year: -1, _id: 1 } },
-    { $project: { _id: 1, passage: 1 } },
-  ]);
+  // Sort deterministically: Test subject order -> question order / insertion order -> contiguous passage grouping
+  const sortedAll = sortExamQuestionsDeterministic(allMatchingQuestions as any[], test as any);
+  const total = sortedAll.length;
+  const rawQuestions = sortedAll.slice(skip, skip + limit);
 
   // passage → { start, end } map তৈরি করো (1-based)
   const passageRangeMap = new Map<string, { start: number; end: number }>();
-  allPassagePositions.forEach((q: any, idx: number) => {
-    if (q.passage) {
-      const key = q.passage.toString();
+  sortedAll.forEach((q: any, idx: number) => {
+    if (q.passage && q.passage._id) {
+      const key = q.passage._id.toString();
       const position = idx + 1; // 1-based
       if (!passageRangeMap.has(key)) {
         passageRangeMap.set(key, { start: position, end: position });
@@ -591,7 +497,9 @@ const getQuestionsByTestId = async (
   let lastProcessedPassageId: string | null = null;
 
   const finalQuestions = rawQuestions.map((q: any) => {
-    const { passageRaw, options: rawOptions, subject: rawSubject, ...restQuestionData } = q;
+    const passageRaw = q.passage;
+    const rawOptions = q.options;
+    const rawSubject = q.subject;
 
     // Normalize options image fields
     const options = (rawOptions || []).map((opt: any) => ({
@@ -602,16 +510,34 @@ const getQuestionsByTestId = async (
     }));
 
     // Normalize subject with localization
-    let subject = rawSubject;
+    let subject = rawSubject || null;
     if (rawSubject) {
       const localizedName = user?.language === "albanian"
         ? (rawSubject.nameInAlbanian || rawSubject.name)
         : (rawSubject.nameInEnglish || rawSubject.name);
       subject = {
-        ...rawSubject,
+        _id: rawSubject._id,
         name: localizedName,
+        nameInEnglish: rawSubject.nameInEnglish,
+        nameInAlbanian: rawSubject.nameInAlbanian,
+        slug: rawSubject.slug,
       };
     }
+
+    const baseQuestionData = {
+      questionId: q._id,
+      questionText: q.questionText,
+      options,
+      questionImageUrl: q.questionImageUrl || null,
+      questionImage: q.questionImageUrl || null,
+      imageUrl: q.questionImageUrl || null,
+      year: q.year,
+      correctOptionIndex: q.correctOptionIndex,
+      explanation: q.explanation ?? null,
+      explanationImageUrl: q.explanationImageUrl || null,
+      explanationImage: q.explanationImageUrl || null,
+      subject,
+    };
 
     if (passageRaw && passageRaw._id) {
       const currentPassageId = passageRaw._id.toString();
@@ -625,9 +551,7 @@ const getQuestionsByTestId = async (
         // নতুন passage — full data
         lastProcessedPassageId = currentPassageId;
         return {
-          ...restQuestionData,
-          options,
-          subject,
+          ...baseQuestionData,
           passage: {
             _id: passageRaw._id,
             passageCode: passageRaw.passageCode,
@@ -642,9 +566,7 @@ const getQuestionsByTestId = async (
       } else {
         // same passage — শুধু questionRange
         return {
-          ...restQuestionData,
-          options,
-          subject,
+          ...baseQuestionData,
           passage: {
             _id: passageRaw._id,
             passageCode: passageRaw.passageCode,
@@ -659,7 +581,7 @@ const getQuestionsByTestId = async (
       }
     }
 
-    return { ...restQuestionData, options, subject, passage: null };
+    return { ...baseQuestionData, passage: null };
   });
 
   return {

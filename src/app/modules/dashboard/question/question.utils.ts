@@ -1052,7 +1052,7 @@ export const upsertTestAndQuestions = async ({
 
     // Create new Question documents for rows without an existing match.
     const newQuestionDocs = await Question.insertMany(
-        toCreate.map(({ row, context }) => ({
+        toCreate.map(({ row, rowNumber, context }) => ({
             examType: row.examType,
             year: row.year,
             questionText: row.questionText.trim(),
@@ -1065,6 +1065,9 @@ export const upsertTestAndQuestions = async ({
             difficultyLevel: row.difficultyLevel,
             status: row.status,
             isMandatory: row.isMandatory,
+            order: (row as any).order !== undefined && (row as any).order !== null && (row as any).order !== ""
+                ? Number((row as any).order)
+                : rowNumber,
             testIds: [createdTest._id],
             ...(row.examType === EXAM_TYPES.ENTRANCE_EXAM
                 ? {

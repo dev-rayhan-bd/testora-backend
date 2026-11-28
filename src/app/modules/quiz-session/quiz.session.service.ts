@@ -10,6 +10,7 @@ import { IUser } from "../user/user.interface";
 import { QUIZ_STATUS } from "./quiz.session.constant";
 import { QuizSession } from "./quiz.session.model";
 import { getRemaining, shuffle, sortWithPassage, splitCountBySubject } from "./quiz.session.utils";
+import { sortExamQuestionsDeterministic } from "../../../helpers/questionOrder";
 import { TFullSimulationPayload, TQuizSessionPayload } from "./quiz.session.zod";
 import Department from "../department/department.model";
 import Subject from "../subject/subject.model";
@@ -221,6 +222,7 @@ const getMandatorySubjects = async (user: IUser, testId: string) => {
   const test = await Test.findById(testId)
     .populate("mandatorySubjects", "name nameInEnglish nameInAlbanian")
     .populate("electiveSubjects", "name nameInEnglish nameInAlbanian")
+    .populate("subjects", "name nameInEnglish nameInAlbanian")
     .lean();
 
   if (!test) throw new NotFoundError("Test not found.");
@@ -230,11 +232,18 @@ const getMandatorySubjects = async (user: IUser, testId: string) => {
       name: user.language === 'english' ? sub.nameInEnglish : sub.nameInAlbanian,
   });
 
+  const rawMandatory = (test.mandatorySubjects as any[]) || [];
+  const rawElective = (test.electiveSubjects as any[]) || [];
+  const rawSubjects = (test.subjects as any[]) || [];
+
+  // Dynamically adapt: if test has no mandatory/elective split, all test subjects are mandatory
+  const effectiveMandatory = rawMandatory.length > 0 ? rawMandatory : (rawElective.length === 0 ? rawSubjects : []);
+
   return {
-    mandatorySubjects: ((test.mandatorySubjects as any[]) || []).map(mapSubject),
-    electiveSubjects: ((test.electiveSubjects as any[]) || []).map(mapSubject),
+    mandatorySubjects: effectiveMandatory.map(mapSubject),
+    electiveSubjects: rawElective.map(mapSubject),
     durationMinutes: (test as any).durationMinutes || null,
-    hasElectives: ((test.electiveSubjects as any[]) || []).length > 0,
+    hasElectives: rawElective.length > 0,
   };
 };
 
@@ -349,11 +358,8 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     throw new NotFoundError("No active questions available for this test.");
   }
 
-  // ── Shuffle koro (Fisher-Yates) ──
-  const shuffled = shuffle(questions);
-
-  // passage questions thakle serial wise sort koro
-  const sorted = sortWithPassage(shuffled);
+  // ── Deterministic original exam ordering (no randomization) ──
+  const sorted = sortExamQuestionsDeterministic(questions as any[], test as any);
 
   const questionIds = sorted.map((q) => q._id);
   const totalQuestions = questionIds.length;
@@ -543,7 +549,7 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
     const subjectId = new Types.ObjectId(subjectIds[i]);
     const neededCount = counts[i];
 
-    // firstly try to fetch left seen 
+    // 1. Prioritize unseen questions first
     let qs = await Question.aggregate([
       {
         $match: {
@@ -556,18 +562,23 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
       { $project: { _id: 1, subject: 1, passage: 1, order: 1 } },
     ]);
 
-    // pool end — seen reset, take question full pool
+    // 2. If unseen pool is exhausted before reaching neededCount, fill ONLY remaining slots
+    //    from previously seen questions matching the exact same filters (never duplicating).
     if (qs.length < neededCount) {
-      qs = await Question.aggregate([
+      const remainingNeeded = neededCount - qs.length;
+      const alreadyPickedIds = qs.map((q) => q._id);
+      const seenFallback = await Question.aggregate([
         {
           $match: {
             ...baseFilter,
             subject: subjectId,
+            _id: { $nin: alreadyPickedIds },
           },
         },
-        { $sample: { size: neededCount } },
+        { $sample: { size: remainingNeeded } },
         { $project: { _id: 1, subject: 1, passage: 1, order: 1 } },
       ]);
+      qs = [...qs, ...seenFallback];
     }
 
     // passage questions serial wise sort
