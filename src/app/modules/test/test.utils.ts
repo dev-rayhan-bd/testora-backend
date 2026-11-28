@@ -245,11 +245,13 @@ export const getPaginatedTestsByType = async (
     const skip = (page - 1) * limit;
 
     console.log({ input })
+    const currentYear = new Date().getFullYear();
     const query: any = {
         testType,
         isActive: true,
         status: "published",
         totalQuestions: { $gt: 0 },
+        year: { $lte: currentYear, $gte: 2000 },
     };
 
     const departments = input.departments

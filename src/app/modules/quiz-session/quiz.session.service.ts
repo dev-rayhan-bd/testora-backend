@@ -101,7 +101,7 @@ const formatSimulationQuizzes = async (quizzes: any[], user: IUser) => {
         rawTotalQuestions: quiz.totalQuestions,
         mandatoryQuestionCount,
         mandatorySubjectCount,
-        mandatorySubjectsCount: quiz.mandatorySubjects?.length || 0,
+        mandatorySubjectsCount: mandatorySubjectCount,
         electiveSubjectsCount: quiz.electiveSubjects?.length || 0,
         electiveQuestionCounts,
         totalSubjectsCount: hasElectives
@@ -126,12 +126,14 @@ const getQuizzesByTestType = async (
   const limitNumber = parseInt(limit as string) || 10;
   const skip = (pageNumber - 1) * limitNumber;
 
+  const currentYear = new Date().getFullYear();
   const testQuery: any = {
     examType: user.plan,
     testType,
     isActive: true,
     status: "published",
     totalQuestions: { $gt: 0 },
+    year: { $lte: currentYear, $gte: 2000 },
   };
 
   const dept = query.departments || query.department || query.departmentId;
