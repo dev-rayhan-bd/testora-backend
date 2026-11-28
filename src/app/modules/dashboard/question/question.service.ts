@@ -1,5 +1,6 @@
 import mongoose, { Schema, Types } from "mongoose";
 import withTransaction from "../../../../helpers/withTransaction";
+import { sortExamQuestionsDeterministic } from "../../../../helpers/questionOrder";
 import { uploadToCloudinary } from "../../../cloudinary/uploadImageToCLoudinary";
 import { BadRequestError, NotFoundError } from "../../../errors/request/apiError";
 import Department from "../../department/department.model";
@@ -260,6 +261,7 @@ const getAllQuestions = async (input: TQuestionListInput) => {
                             explanationImageUrl: 1,
                             difficultyLevel: 1,
                             status: 1,
+                            order: 1,
                             createdAt: 1,
                             isMandatory: 1,
                             subject: {
@@ -322,6 +324,7 @@ const getAllQuestions = async (input: TQuestionListInput) => {
         access: item.access,
         difficultyLevel: item.difficultyLevel,
         status: item.status,
+        order: item.order ?? null,
         createdAt: item.createdAt,
         isMandatory: item.isMandatory ?? false,
         subjectName: item.subject?.name ?? null,
@@ -1438,9 +1441,12 @@ const getTestById = async (testId: string) => {
         throw new NotFoundError("Test not found");
     }
 
-    const questions = await Question.find({ testIds: test._id, isActive: true })
+    const rawQuestions = await Question.find({ testIds: test._id, isActive: true })
         .populate("subject", "name")
-        .populate("passage", "passageCode title");
+        .populate("passage", "passageCode title")
+        .lean();
+
+    const questions = sortExamQuestionsDeterministic(rawQuestions as any[], test as any);
 
     return {
         test,
