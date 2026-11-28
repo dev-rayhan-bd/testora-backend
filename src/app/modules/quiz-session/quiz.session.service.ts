@@ -546,14 +546,14 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
   const accessFilter: Record<string, unknown> = { ...baseFilter };
   if (!isPremium) {
     const freeTests = await Test.find({
-      examType: user.plan as any,
+      examType: user.plan as TExamTypes,
       access: "free",
       status: "published",
       isActive: true,
     })
       .select("_id")
       .lean();
-    const freeTestIds = freeTests.map((t) => t._id);
+    const freeTestIds = (freeTests as any[]).map((t) => t._id);
 
     accessFilter.$or = [
       { testIds: { $in: freeTestIds } },
@@ -1201,14 +1201,14 @@ const getPracticeAvailability = async (
   }
 
   const freeTests = await Test.find({
-    examType,
+    examType: examType as TExamTypes,
     access: "free",
     status: "published",
     isActive: true,
   })
     .select("_id")
     .lean();
-  const freeTestIds = freeTests.map((t) => t._id);
+  const freeTestIds = (freeTests as any[]).map((t) => t._id);
 
   const agg = await Question.aggregate([
     { $match: matchQuery },
