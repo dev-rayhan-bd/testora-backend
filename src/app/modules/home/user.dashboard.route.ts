@@ -11,6 +11,7 @@ homeDashboardRouter.get('/in-progress-sessions', authMiddleware(USER_ROLE.STUDEN
 homeDashboardRouter.get('/recent-activity', authMiddleware(USER_ROLE.STUDENT), userDashboardController.getRecentActivity);
 homeDashboardRouter.get('/subscription-plan', authMiddleware(USER_ROLE.STUDENT), userDashboardController.getSubscriptionPlan);
 homeDashboardRouter.get('/weak-topics', authMiddleware(USER_ROLE.STUDENT), userDashboardController.getWeakTopics);
+homeDashboardRouter.get('/study-progress', authMiddleware(USER_ROLE.STUDENT), userDashboardController.getStudyProgress);
 
 // Public route - no auth needed (for landing page stats)
 homeDashboardRouter.get('/platform-stats', userDashboardController.getPlatformStats);

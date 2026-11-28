@@ -67,6 +67,16 @@ const getPlatformStats = asyncHandler(async (req: Request, res: Response) => {
     });
 });
 
+const getStudyProgress = asyncHandler(async (req: Request, res: Response) => {
+    const result = await userDashboardService.getStudyProgress(req.user);
+    sendResponse(res, {
+        statusCode: StatusCodes.OK,
+        success: true,
+        message: 'Study progress retrieved successfully',
+        data: result,
+    });
+});
+
 
 export const userDashboardController = {
     getExamReadiness,
@@ -74,6 +84,7 @@ export const userDashboardController = {
     getRecentActivity,
     getSubscriptionPlan,
     getWeakTopics,
-    getPlatformStats
+    getPlatformStats,
+    getStudyProgress,
 };
 

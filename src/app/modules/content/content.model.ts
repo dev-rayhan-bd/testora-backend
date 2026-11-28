@@ -13,9 +13,25 @@ const contentSchema = new Schema<IContent>(
       type: String,
       required: true,
     },
+    titleInEnglish: {
+      type: String,
+      default: null,
+    },
+    titleInAlbanian: {
+      type: String,
+      default: null,
+    },
     content: {
       type: String,
       required: true, 
+    },
+    contentInEnglish: {
+      type: String,
+      default: null,
+    },
+    contentInAlbanian: {
+      type: String,
+      default: null,
     },
   },
   { timestamps: true, versionKey: false }

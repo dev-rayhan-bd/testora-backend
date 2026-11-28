@@ -248,6 +248,8 @@ export const getPaginatedTestsByType = async (
     const query: any = {
         testType,
         isActive: true,
+        status: "published",
+        totalQuestions: { $gt: 0 },
     };
 
     const departments = input.departments

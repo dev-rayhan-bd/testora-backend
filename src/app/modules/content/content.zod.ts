@@ -9,7 +9,14 @@ const createOrUpdatePageSchema = z.object({
       },
   }),
   title: z.string().min(3, 'Title must be at least 3 characters long').optional(),
-  content: z.string().min(10, 'Content must be at least 10 characters long'),
+  titleInEnglish: z.string().optional(),
+  titleInAlbanian: z.string().optional(),
+  content: z.string().min(10, 'Content must be at least 10 characters long').optional(),
+  contentInEnglish: z.string().optional(),
+  contentInAlbanian: z.string().optional(),
+}).refine((data) => Boolean(data.content || data.contentInEnglish || data.contentInAlbanian), {
+  message: 'Content is required',
+  path: ['content'],
 });
 
 export const contentZodValidation = {

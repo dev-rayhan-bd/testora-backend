@@ -34,6 +34,18 @@ quizRouter.get(
   quizSessionController.getMandatorySubjects,
 );
 
+quizRouter.get(
+  '/practice-availability',
+  authMiddleware(USER_ROLE.STUDENT),
+  quizSessionController.getPracticeAvailability,
+);
+
+quizRouter.get(
+  '/result/:sessionId',
+  authMiddleware(USER_ROLE.STUDENT),
+  quizSessionController.getQuizResult,
+);
+
 quizRouter.post(
   '/start-full-simulation/:testId',
   authMiddleware(USER_ROLE.STUDENT),

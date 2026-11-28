@@ -18,18 +18,120 @@ import Faculty from "../faculty/faculty.model";
 
 
 
-const getOfficialQuizzes = async (user: IUser, query: Record<string, unknown>) => {
-  const { page, limit, departments } = query;
+const formatSimulationQuizzes = async (quizzes: any[], user: IUser) => {
+  const entitlements = await getUserEntitlements(user);
 
-  console.log({departments})
+  return Promise.all(
+    quizzes.map(async (quiz) => {
+      const hasElectives = Boolean(quiz.electiveSubjects && quiz.electiveSubjects.length > 0);
+      let effectiveTotal = quiz.totalQuestions || 0;
+      let mandatoryQuestionCount = effectiveTotal;
+      let electiveQuestionCounts: Array<{ subjectId: Types.ObjectId; questionCount: number }> = [];
+
+      if (hasElectives) {
+        const mandatorySubIds = (quiz.mandatorySubjects || []).map((id: any) => id._id || id);
+        const electiveSubIds = (quiz.electiveSubjects || []).map((id: any) => id._id || id);
+
+        const [mandatoryCount, electiveAgg] = await Promise.all([
+          mandatorySubIds.length > 0
+            ? Question.countDocuments({
+                testIds: quiz._id,
+                subject: { $in: mandatorySubIds },
+                status: "published",
+                isActive: true,
+              })
+            : Question.countDocuments({
+                testIds: quiz._id,
+                isMandatory: true,
+                status: "published",
+                isActive: true,
+              }),
+          electiveSubIds.length > 0
+            ? Question.aggregate([
+                {
+                  $match: {
+                    testIds: quiz._id,
+                    subject: { $in: electiveSubIds },
+                    status: "published",
+                    isActive: true,
+                  },
+                },
+                { $group: { _id: "$subject", count: { $sum: 1 } } },
+              ])
+            : [],
+        ]);
+
+        const countMap = new Map<string, number>();
+        for (const item of electiveAgg as any[]) {
+          countMap.set(item._id.toString(), item.count);
+        }
+
+        electiveQuestionCounts = electiveSubIds.map((subId: any) => ({
+          subjectId: subId,
+          questionCount: countMap.get(subId.toString()) ?? 0,
+        }));
+
+        mandatoryQuestionCount = mandatoryCount;
+        const firstElectiveCount = electiveQuestionCounts[0]?.questionCount ?? 0;
+        if (mandatoryCount > 0 || firstElectiveCount > 0) {
+          effectiveTotal = mandatoryCount + firstElectiveCount;
+        }
+      }
+
+      const mandatorySubjectCount = hasElectives
+        ? (quiz.mandatorySubjects?.length || 0)
+        : ((quiz.subjects as any[])?.length || 0);
+
+      const isEntitled = isUserEntitledToTest(entitlements, quiz);
+      const isLock = quiz.access === "free" ? false : !isEntitled;
+      const rawDuration = (quiz as any).durationMinutes;
+      const durationMinutes =
+        rawDuration && Number(rawDuration) > 0
+          ? Number(rawDuration)
+          : effectiveTotal;
+
+      return {
+        _id: quiz._id,
+        title: quiz.title,
+        year: quiz.year,
+        access: quiz.access,
+        isLock,
+        totalQuestions: effectiveTotal,
+        studentTotalQuestions: effectiveTotal,
+        rawTotalQuestions: quiz.totalQuestions,
+        mandatoryQuestionCount,
+        mandatorySubjectCount,
+        mandatorySubjectsCount: quiz.mandatorySubjects?.length || 0,
+        electiveSubjectsCount: quiz.electiveSubjects?.length || 0,
+        electiveQuestionCounts,
+        totalSubjectsCount: hasElectives
+          ? (quiz.mandatorySubjects?.length || 0) + 1
+          : ((quiz.subjects as any[])?.length || 0),
+        hasElectives,
+        durationMinutes,
+        subjects: quiz.subjects,
+        departments: quiz.departments,
+      };
+    })
+  );
+};
+
+const getQuizzesByTestType = async (
+  user: IUser,
+  query: Record<string, unknown>,
+  testType: "official" | "additional"
+) => {
+  const { page, limit } = query;
   const pageNumber = parseInt(page as string) || 1;
   const limitNumber = parseInt(limit as string) || 10;
   const skip = (pageNumber - 1) * limitNumber;
 
   const testQuery: any = {
     examType: user.plan,
-    testType: "official",
+    testType,
     isActive: true,
+    status: "published",
+    totalQuestions: { $gt: 0 },
   };
 
   const dept = query.departments || query.department || query.departmentId;
@@ -57,153 +159,36 @@ const getOfficialQuizzes = async (user: IUser, query: Record<string, unknown>) =
 
   const [quizzes, totalQuizzes] = await Promise.all([
     Test.find(testQuery)
-      .select("title totalQuestions subjects departments mandatorySubjects electiveSubjects year durationMinutes")
+      .select("access title totalQuestions subjects departments mandatorySubjects electiveSubjects year durationMinutes faculty examType")
       .sort({ year: -1, createdAt: -1 })
       .skip(skip)
       .limit(limitNumber)
       .lean(),
-    Test.countDocuments(testQuery)
+    Test.countDocuments(testQuery),
   ]);
 
   const totalPages = Math.ceil(totalQuizzes / limitNumber);
-  const formattedQuizes = await Promise.all(
-    quizzes.map(async (quiz) => {
-      let effectiveTotal = quiz.totalQuestions || 0;
-      const hasElectives = Boolean(quiz.electiveSubjects && quiz.electiveSubjects.length > 0);
-
-      if (hasElectives) {
-        const [mandatoryCount, oneElectiveCount] = await Promise.all([
-          Question.countDocuments({ testIds: quiz._id, isMandatory: true, isActive: true }),
-          quiz.electiveSubjects && quiz.electiveSubjects.length > 0
-            ? Question.countDocuments({ testIds: quiz._id, subject: quiz.electiveSubjects[0], isActive: true })
-            : 0,
-        ]);
-        if (mandatoryCount > 0 || oneElectiveCount > 0) {
-          effectiveTotal = mandatoryCount + oneElectiveCount;
-        }
-      }
-
-      return {
-        _id: quiz._id,
-        title: quiz.title,
-        totalQuestions: effectiveTotal,
-        studentTotalQuestions: effectiveTotal,
-        rawTotalQuestions: quiz.totalQuestions,
-        mandatorySubjectsCount: quiz.mandatorySubjects?.length || 0,
-        electiveSubjectsCount: quiz.electiveSubjects?.length || 0,
-        totalSubjectsCount: hasElectives ? (quiz.mandatorySubjects?.length || 0) + 1 : ((quiz.subjects as any[])?.length || 0),
-        hasElectives,
-        durationMinutes: (quiz as any).durationMinutes || null,
-        subjects: quiz.subjects,
-        departments: quiz.departments,
-      };
-    })
-  );
+  const formattedQuizes = await formatSimulationQuizzes(quizzes, user);
 
   return {
     meta: {
       page: pageNumber,
       limit: limitNumber,
       total: totalQuizzes,
-      totalPages: totalPages
+      totalPages,
     },
-    data: formattedQuizes
+    data: formattedQuizes,
   };
-}
+};
 
+const getOfficialQuizzes = async (user: IUser, query: Record<string, unknown>) => {
+  return getQuizzesByTestType(user, query, "official");
+};
 
 // get additional quizzes
 const getAdditionalQuizzes = async (user: IUser, query: Record<string, unknown>) => {
-  const { page, limit, departments } = query;
-
-  const pageNumber = parseInt(page as string) || 1;
-  const limitNumber = parseInt(limit as string) || 10;
-  const skip = (pageNumber - 1) * limitNumber;
-
-  const testQuery: any = {
-    examType: user.plan,
-    testType: "additional",
-    isActive: true,
-  };
-
-  const dept = query.departments || query.department || query.departmentId;
-  if (dept) {
-    const rawDeptIds = Array.isArray(dept) ? dept : [dept];
-    const validDeptIds = rawDeptIds
-      .filter((id) => typeof id === "string" && Types.ObjectId.isValid(id))
-      .map((id) => new Types.ObjectId(id));
-
-    const activeDepts = await Department.find({
-      _id: { $in: validDeptIds },
-      isActive: true,
-    }).select("_id");
-
-    testQuery.departments = { $in: activeDepts.map((d) => d._id) };
-  } else if (user.plan === EXAM_TYPES.ENTRANCE_EXAM && user.faculty) {
-    const facultyDoc = await Faculty.findOne({
-      name: { $regex: new RegExp(`^${user.faculty}$`, "i") },
-      isActive: true,
-    }).select("_id");
-    if (facultyDoc) {
-      testQuery.faculty = facultyDoc._id;
-    }
-  }
-
-  const [quizzes, totalQuizzes] = await Promise.all([
-    Test.find(testQuery)
-      .select("title totalQuestions subjects departments mandatorySubjects electiveSubjects year durationMinutes")
-      .sort({ year: -1, createdAt: -1 })
-      .skip(skip)
-      .limit(limitNumber)
-      .lean(),
-    Test.countDocuments(testQuery)
-  ]);
-
-  const totalPages = Math.ceil(totalQuizzes / limitNumber);
-  const formattedQuizes = await Promise.all(
-    quizzes.map(async (quiz) => {
-      let effectiveTotal = quiz.totalQuestions || 0;
-      const hasElectives = Boolean(quiz.electiveSubjects && quiz.electiveSubjects.length > 0);
-
-      if (hasElectives) {
-        const [mandatoryCount, oneElectiveCount] = await Promise.all([
-          Question.countDocuments({ testIds: quiz._id, isMandatory: true, isActive: true }),
-          quiz.electiveSubjects && quiz.electiveSubjects.length > 0
-            ? Question.countDocuments({ testIds: quiz._id, subject: quiz.electiveSubjects[0], isActive: true })
-            : 0,
-        ]);
-        if (mandatoryCount > 0 || oneElectiveCount > 0) {
-          effectiveTotal = mandatoryCount + oneElectiveCount;
-        }
-      }
-
-      return {
-        _id: quiz._id,
-        title: quiz.title,
-        totalQuestions: effectiveTotal,
-        studentTotalQuestions: effectiveTotal,
-        rawTotalQuestions: quiz.totalQuestions,
-        mandatorySubjectsCount: quiz.mandatorySubjects?.length || 0,
-        electiveSubjectsCount: quiz.electiveSubjects?.length || 0,
-        totalSubjectsCount: hasElectives ? (quiz.mandatorySubjects?.length || 0) + 1 : ((quiz.subjects as any[])?.length || 0),
-        hasElectives,
-        durationMinutes: (quiz as any).durationMinutes || null,
-        subjects: quiz.subjects,
-        departments: quiz.departments,
-      };
-    })
-  );
-
-  return {
-    meta: {
-      page: pageNumber,
-      limit: limitNumber,
-      total: totalQuizzes,
-      totalPages: totalPages
-    },
-    data: formattedQuizes
-  };
-}
+  return getQuizzesByTestType(user, query, "additional");
+};
 
 // get max year and min year
 
@@ -227,9 +212,27 @@ const getMandatorySubjects = async (user: IUser, testId: string) => {
 
   if (!test) throw new NotFoundError("Test not found.");
 
+  // Count published active questions per subject for this test
+  const subjectCountsAgg = await Question.aggregate([
+    {
+      $match: {
+        testIds: test._id,
+        status: "published",
+        isActive: true,
+      },
+    },
+    { $group: { _id: "$subject", count: { $sum: 1 } } },
+  ]);
+
+  const countMap = new Map<string, number>();
+  for (const row of subjectCountsAgg as any[]) {
+    if (row._id) countMap.set(row._id.toString(), row.count);
+  }
+
   const mapSubject = (sub: any) => ({
-      _id: sub._id,
-      name: user.language === 'english' ? sub.nameInEnglish : sub.nameInAlbanian,
+    _id: sub._id,
+    name: user.language === 'english' ? (sub.nameInEnglish || sub.name) : (sub.nameInAlbanian || sub.name),
+    questionCount: countMap.get(sub._id.toString()) ?? 0,
   });
 
   const rawMandatory = (test.mandatorySubjects as any[]) || [];
@@ -798,7 +801,12 @@ const completeQuiz = async (sessionId: string, user: IUser) => {
 };
 
 // get quiz review
-const getQuestionReview = async (sessionId: string, userId: Types.ObjectId, index: number) => {
+const getQuestionReview = async (
+  sessionId: string,
+  userId: Types.ObjectId,
+  index: number,
+  userLanguage: string = "albanian"
+) => {
   const session = await QuizSession.findOne({
     _id: new Types.ObjectId(sessionId),
     user: userId,
@@ -812,14 +820,15 @@ const getQuestionReview = async (sessionId: string, userId: Types.ObjectId, inde
   if (!questionId) throw new BadRequestError("Invalid index.");
 
   const question = await Question.findById(questionId)
-    .select("questionText questionImageUrl options correctOptionIndex explanation explanationImageUrl passage subject");
+    .select("questionText questionImageUrl options correctOptionIndex explanation explanationImageUrl passage subject")
+    .populate("subject", "name nameInEnglish nameInAlbanian")
+    .lean();
   if (!question) throw new NotFoundError("Question not found.");
 
   const attempt = session.attempts.find(
     (a) => a.questionId.toString() === questionId.toString()
   );
 
-  console.log({ question, attempt })
   const qImg = question.questionImageUrl ?? null;
   const expImg = question.explanationImageUrl ?? null;
   const options = (question.options || []).map((opt: any) => ({
@@ -828,6 +837,13 @@ const getQuestionReview = async (sessionId: string, userId: Types.ObjectId, inde
     optionImage: opt.imageUrl ?? null,
     optionImageUrl: opt.imageUrl ?? null,
   }));
+
+  const subjDoc = (question as any).subject as any;
+  const subjectName = subjDoc
+    ? (userLanguage === "english"
+        ? subjDoc.nameInEnglish || subjDoc.name
+        : subjDoc.nameInAlbanian || subjDoc.name)
+    : null;
 
   return {
     index,
@@ -840,12 +856,15 @@ const getQuestionReview = async (sessionId: string, userId: Types.ObjectId, inde
     explanation: question.explanation ?? null,
     explanationImageUrl: expImg,
     explanationImage: expImg,
+    subjectId: subjDoc?._id ?? null,
+    subjectName,
+    subject: subjDoc ? { _id: subjDoc._id, name: subjectName } : null,
     selectedOptionIndex: attempt?.selectedOptionIndex ?? null,
     status: !attempt
       ? "unanswered"
       : attempt.isCorrect ? "correct" : "incorrect",
   };
-}
+};
 
 // get quiz session status
 const getSessionStatus = async (sessionId: string, userId: Types.ObjectId) => {
@@ -975,9 +994,283 @@ const getQuizSummary = async (
   };
 };
 
+// get completed quiz result (GET /quiz/result/:sessionId)
+const getQuizResult = async (sessionId: string, user: IUser) => {
+  const session = await QuizSession.findOne({
+    _id: new Types.ObjectId(sessionId),
+    user: user._id,
+  }).populate("questionSubjectMap.subjectId", "name nameInEnglish nameInAlbanian");
+
+  if (!session) throw new NotFoundError("Session not found.");
+  if (session.status !== "completed") {
+    throw new BadRequestError("Quiz is not completed yet.");
+  }
+
+  const skippedCount =
+    session.totalQuestions - session.correctCount - session.incorrectCount;
+
+  const scorePercent =
+    session.totalQuestions > 0
+      ? Math.round((session.correctCount / session.totalQuestions) * 100)
+      : 0;
+
+  const attemptMap = new Map(
+    session.attempts.map((a) => [a.questionId.toString(), a])
+  );
+
+  const questionSubjectLookup = new Map(
+    session.questionSubjectMap.map((q) => [
+      q.questionId.toString(),
+      q.subjectId,
+    ])
+  );
+
+  const subjectResultMap = new Map<
+    string,
+    { subjectId: Types.ObjectId; name: string; correct: number; total: number }
+  >();
+
+  for (const q of session.questionSubjectMap) {
+    const subjectDoc = q.subjectId as any;
+    const key = (subjectDoc?._id ?? subjectDoc)?.toString() ?? "unknown";
+    const subjectName =
+      user.language === "english"
+        ? subjectDoc?.nameInEnglish || subjectDoc?.name
+        : subjectDoc?.nameInAlbanian || subjectDoc?.name || "";
+
+    if (!subjectResultMap.has(key)) {
+      subjectResultMap.set(key, {
+        subjectId: subjectDoc?._id ?? subjectDoc,
+        name: subjectName,
+        correct: 0,
+        total: 0,
+      });
+    }
+
+    const attempt = attemptMap.get(q.questionId.toString());
+    const entry = subjectResultMap.get(key)!;
+    entry.total += 1;
+    if (attempt?.isCorrect) entry.correct += 1;
+  }
+
+  const subjectQuestionMap = new Map<
+    string,
+    {
+      subjectId: Types.ObjectId;
+      name: string;
+      questions: {
+        index: number;
+        questionId: Types.ObjectId;
+        status: "correct" | "incorrect" | "unanswered";
+      }[];
+    }
+  >();
+
+  session.questionIds.forEach((qId, index) => {
+    const attempt = attemptMap.get(qId.toString());
+    const subjectDoc = questionSubjectLookup.get(qId.toString()) as any;
+    const key = (subjectDoc?._id ?? subjectDoc)?.toString() ?? "unknown";
+    const name =
+      user.language === "english"
+        ? subjectDoc?.nameInEnglish || subjectDoc?.name
+        : subjectDoc?.nameInAlbanian || subjectDoc?.name || "";
+
+    if (!subjectQuestionMap.has(key)) {
+      subjectQuestionMap.set(key, {
+        subjectId: subjectDoc?._id ?? subjectDoc,
+        name,
+        questions: [],
+      });
+    }
+
+    subjectQuestionMap.get(key)!.questions.push({
+      index: index + 1,
+      questionId: qId,
+      status: !attempt
+        ? "unanswered"
+        : attempt.isCorrect
+        ? "correct"
+        : "incorrect",
+    });
+  });
+
+  return {
+    sessionId: session._id,
+    title: session.title || null,
+    examType: session.examType,
+    mode: session.mode || "timed",
+    completedAt: session.completedAt || null,
+    totalQuestions: session.totalQuestions,
+    correctCount: session.correctCount,
+    incorrectCount: session.incorrectCount,
+    skippedCount,
+    scorePercent,
+    subjectResults: [...subjectResultMap.values()],
+    questionGroups: [...subjectQuestionMap.values()],
+  };
+};
+
+// get practice availability (GET /quiz/practice-availability)
+const getPracticeAvailability = async (
+  user: IUser,
+  query: Record<string, unknown>
+) => {
+  const examType = (query.examType as string) || (user.plan as string) || EXAM_TYPES.MATURA;
+  const currentYear = new Date().getFullYear();
+
+  const entitlements = await getUserEntitlements(user);
+  const isPremium =
+    entitlements.hasActiveSubscription &&
+    entitlements.purchasedPlans.includes(examType);
+
+  const matchQuery: Record<string, unknown> = {
+    examType,
+    status: "published",
+    isActive: true,
+    year: { $lte: currentYear, $gte: 2000 },
+  };
+
+  if (examType === EXAM_TYPES.ENTRANCE_EXAM) {
+    const facultyParam = (query.facultyId as string) || (user.faculty as string);
+    if (facultyParam) {
+      if (Types.ObjectId.isValid(facultyParam)) {
+        matchQuery.faculty = new Types.ObjectId(facultyParam);
+      } else {
+        const facDoc = await Faculty.findOne({
+          name: { $regex: new RegExp(`^${facultyParam}$`, "i") },
+          isActive: true,
+        })
+          .select("_id")
+          .lean();
+        if (facDoc) matchQuery.faculty = facDoc._id;
+      }
+    }
+
+    const deptParam = query.departmentIds || query.departmentId || query.departments;
+    if (deptParam) {
+      const deptList = Array.isArray(deptParam) ? deptParam : [deptParam];
+      const validDeptIds = deptList
+        .filter((d) => typeof d === "string" && Types.ObjectId.isValid(d))
+        .map((d) => new Types.ObjectId(d));
+      if (validDeptIds.length > 0) {
+        matchQuery.departments = { $in: validDeptIds };
+      }
+    }
+  }
+
+  const agg = await Question.aggregate([
+    { $match: matchQuery },
+    {
+      $group: {
+        _id: { subject: "$subject", year: "$year" },
+        totalCount: { $sum: 1 },
+        freeCount: {
+          $sum: { $cond: [{ $eq: ["$access", "free"] }, 1, 0] },
+        },
+      },
+    },
+  ]);
+
+  const subjectIds = [
+    ...new Set(
+      agg
+        .map((r: any) => r._id?.subject?.toString())
+        .filter(Boolean)
+    ),
+  ];
+
+  const subjectDocs = await Subject.find({
+    _id: { $in: subjectIds },
+    isActive: true,
+  })
+    .select("_id name nameInEnglish nameInAlbanian slug")
+    .lean();
+
+  const subjectMap = new Map<string, any>();
+  for (const s of subjectDocs as any[]) {
+    subjectMap.set(s._id.toString(), s);
+  }
+
+  const yearsSet = new Set<number>();
+  const subjectAvailabilityMap = new Map<
+    string,
+    {
+      subjectId: Types.ObjectId;
+      name: string;
+      slug: string;
+      totalCount: number;
+      freeCount: number;
+      availableCount: number;
+      years: number[];
+      byYear: Record<string, { totalCount: number; freeCount: number; availableCount: number }>;
+    }
+  >();
+
+  for (const row of agg as any[]) {
+    const subjIdStr = row._id?.subject?.toString();
+    const yr = Number(row._id?.year);
+    if (!subjIdStr || !yr) continue;
+
+    const subjDoc = subjectMap.get(subjIdStr);
+    if (!subjDoc) continue;
+
+    yearsSet.add(yr);
+
+    if (!subjectAvailabilityMap.has(subjIdStr)) {
+      const name =
+        user.language === "english"
+          ? subjDoc.nameInEnglish || subjDoc.name
+          : subjDoc.nameInAlbanian || subjDoc.name;
+      subjectAvailabilityMap.set(subjIdStr, {
+        subjectId: subjDoc._id,
+        name,
+        slug: subjDoc.slug,
+        totalCount: 0,
+        freeCount: 0,
+        availableCount: 0,
+        years: [],
+        byYear: {},
+      });
+    }
+
+    const entry = subjectAvailabilityMap.get(subjIdStr)!;
+    const totalCount = row.totalCount || 0;
+    const freeCount = row.freeCount || 0;
+    const availableCount = isPremium ? totalCount : freeCount;
+
+    entry.totalCount += totalCount;
+    entry.freeCount += freeCount;
+    entry.availableCount += availableCount;
+    if (!entry.years.includes(yr)) entry.years.push(yr);
+    entry.byYear[String(yr)] = {
+      totalCount,
+      freeCount,
+      availableCount,
+    };
+  }
+
+  for (const entry of subjectAvailabilityMap.values()) {
+    entry.years.sort((a, b) => b - a);
+  }
+
+  const years = Array.from(yearsSet).sort((a, b) => b - a);
+  const subjects = Array.from(subjectAvailabilityMap.values()).filter(
+    (s) => s.totalCount > 0
+  );
+
+  return {
+    examType,
+    isPremium,
+    years,
+    subjects,
+  };
+};
+
 export const quizSessionService = {
   startQuiz,
   completeQuiz,
+  getQuizResult,
+  getPracticeAvailability,
   getQuestionReview,
   getSessionStatus,
   getYearRange,

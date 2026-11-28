@@ -102,11 +102,37 @@ const getReviewQuiz = asyncHandler(async (req: Request, res: Response) => {
   if (!index) {
     throw new BadRequestError("Question index is required.");
   }
-  const result = await quizSessionService.getQuestionReview(sessionId as string, req.user._id, Number(index));
+  const result = await quizSessionService.getQuestionReview(
+    sessionId as string,
+    req.user._id,
+    Number(index),
+    req.user.language
+  );
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,
     message: "Quiz review retrieved successfully.",
+    data: result,
+  });
+});
+
+const getQuizResult = asyncHandler(async (req: Request, res: Response) => {
+  const { sessionId } = req.params;
+  const result = await quizSessionService.getQuizResult(sessionId as string, req.user);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Quiz result retrieved successfully.",
+    data: result,
+  });
+});
+
+const getPracticeAvailability = asyncHandler(async (req: Request, res: Response) => {
+  const result = await quizSessionService.getPracticeAvailability(req.user, req.query);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Practice availability retrieved successfully.",
     data: result,
   });
 });
@@ -138,6 +164,8 @@ export const quizSessionController = {
   getAdditionalQuizzes,
   startQuiz,
   completeQuiz,
+  getQuizResult,
+  getPracticeAvailability,
   getReviewQuiz,
   getYearRange,
   getSessionStatus,

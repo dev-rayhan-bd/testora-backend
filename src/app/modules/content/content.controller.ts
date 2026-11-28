@@ -26,7 +26,8 @@ const getAllContent = asyncHandler(async (req, res) => {
 
 const getContentByType = asyncHandler(async (req, res) => {
   const { type } = req.params;
-  const result = await ContentService.getContentByType(type as string);
+  const lang = req.query.lang as string | undefined;
+  const result = await ContentService.getContentByType(type as string, lang);
   sendResponse(res, {
     statusCode: StatusCodes.OK,
     success: true,

@@ -265,10 +265,12 @@ const getInProgressSessions = async (user: IUser) => {
         .select("title testId examType subjectIds mode durationSeconds startedAt currentIndex totalQuestions attempts status questionIds updatedAt")
         .populate({
             path: "testId",
-            select: "title year mandatorySubjects electiveSubjects",
+            select: "title year faculty departments mandatorySubjects electiveSubjects",
             populate: [
                 { path: "mandatorySubjects", select: "name nameInEnglish nameInAlbanian" },
                 { path: "electiveSubjects", select: "name nameInEnglish nameInAlbanian" },
+                { path: "faculty", select: "name nameInEnglish nameInAlbanian" },
+                { path: "departments", select: "name nameInEnglish nameInAlbanian" },
             ],
         })
         .populate("subjectIds", "name nameInEnglish nameInAlbanian")
@@ -350,10 +352,33 @@ const getInProgressSessions = async (user: IUser) => {
             }
         }
 
+        const programName =
+            testDoc?.departments && Array.isArray(testDoc.departments) && testDoc.departments.length > 0
+                ? testDoc.departments
+                      .map((d: any) =>
+                          user.language === "albanian"
+                              ? d.nameInAlbanian || d.name
+                              : d.nameInEnglish || d.name
+                      )
+                      .filter(Boolean)
+                      .join(", ")
+                : testDoc?.faculty
+                ? user.language === "albanian"
+                    ? testDoc.faculty.nameInAlbanian || testDoc.faculty.name
+                    : testDoc.faculty.nameInEnglish || testDoc.faculty.name
+                : s.examType === EXAM_TYPES.ENTRANCE_EXAM && user.faculty
+                ? user.faculty
+                : null;
+
         return {
             sessionId: s._id,
             title,
+            quizType: testDoc?._id ? "simulation" : "practice",
             examType: s.examType,
+            year: testDoc?.year ?? null,
+            testTitle: testDoc?.title ?? null,
+            electiveSubjectName: electiveSubjectName || null,
+            programName,
             status: s.isExpired ? "expired" : "in_progress",
             currentIndex: s.currentIndex,
             nextUnansweredIndex,
@@ -377,7 +402,15 @@ const getRecentActivity = async (user: IUser) => {
     status:   QUIZ_STATUS.COMPLETED,
   })
     .select("title testId examType subjectIds correctCount totalQuestions completedAt")
-    .populate("testId", "title year")
+    .populate({
+      path: "testId",
+      select: "title year faculty departments electiveSubjects",
+      populate: [
+        { path: "electiveSubjects", select: "name nameInEnglish nameInAlbanian" },
+        { path: "faculty", select: "name nameInEnglish nameInAlbanian" },
+        { path: "departments", select: "name nameInEnglish nameInAlbanian" },
+      ],
+    })
     .populate("subjectIds", "name nameInEnglish nameInAlbanian")
     .sort({ completedAt: -1 })
     .limit(10)
@@ -385,9 +418,9 @@ const getRecentActivity = async (user: IUser) => {
  
   const now    = new Date();
   const result = (sessions as any[]).map((s) => {
-    const scorePercent = Math.round(
-      (s.correctCount / s.totalQuestions) * 100
-    );
+    const scorePercent = s.totalQuestions > 0
+      ? Math.round((s.correctCount / s.totalQuestions) * 100)
+      : 0;
  
     // time ago
     const diffMs      = now.getTime() - new Date(s.completedAt!).getTime();
@@ -400,19 +433,60 @@ const getRecentActivity = async (user: IUser) => {
     else if (diffHours < 24)  timeAgo = `${diffHours} hour ago`;
     else                      timeAgo = `${diffDays} day ago`;
  
-    // subject names
-    const subjectNames = (s.subjectIds as any[])
-      ? (s.subjectIds as any[])
-          .map((sub: any) => (user.language === 'english' ? sub.nameInEnglish : sub.nameInAlbanian) || sub.name)
-          .filter(Boolean)
-          .join(", ")
-      : "";
+    const testDoc = s.testId as any;
+    const subjectsList = (s.subjectIds as any[]) || [];
 
-    const title = (s.testId as any)?.title || s.title || (subjectNames ? subjectNames : s.examType);
+    let electiveSubjectName: string | null = null;
+    if (testDoc && testDoc.electiveSubjects && Array.isArray(testDoc.electiveSubjects)) {
+      const electiveIds = (testDoc.electiveSubjects as any[]).map((es) =>
+        es._id ? es._id.toString() : es.toString()
+      );
+      const matchedElective = subjectsList.find((sub: any) =>
+        electiveIds.includes(sub._id ? sub._id.toString() : sub.toString())
+      );
+      if (matchedElective) {
+        electiveSubjectName =
+          user.language === "albanian"
+            ? matchedElective.nameInAlbanian || matchedElective.name
+            : matchedElective.nameInEnglish || matchedElective.name;
+      }
+    }
+
+    const programName =
+      testDoc?.departments && Array.isArray(testDoc.departments) && testDoc.departments.length > 0
+        ? testDoc.departments
+            .map((d: any) =>
+              user.language === "albanian"
+                ? d.nameInAlbanian || d.name
+                : d.nameInEnglish || d.name
+            )
+            .filter(Boolean)
+            .join(", ")
+        : testDoc?.faculty
+        ? user.language === "albanian"
+          ? testDoc.faculty.nameInAlbanian || testDoc.faculty.name
+          : testDoc.faculty.nameInEnglish || testDoc.faculty.name
+        : s.examType === EXAM_TYPES.ENTRANCE_EXAM && user.faculty
+        ? user.faculty
+        : null;
+
+    // subject names
+    const subjectNames = subjectsList
+      .map((sub: any) => (user.language === 'english' ? sub.nameInEnglish : sub.nameInAlbanian) || sub.name)
+      .filter(Boolean)
+      .join(", ");
+
+    const title = testDoc?.title || s.title || (subjectNames ? subjectNames : s.examType);
  
     return {
       sessionId:     s._id,
       title,
+      quizType:      testDoc?._id ? "simulation" : "practice",
+      examType:      s.examType,
+      year:          testDoc?.year ?? null,
+      testTitle:     testDoc?.title ?? null,
+      electiveSubjectName,
+      programName,
       subjectNames:  subjectNames || title,
       scorePercent,
       score:         `${s.correctCount}/${s.totalQuestions}`,
@@ -424,13 +498,84 @@ const getRecentActivity = async (user: IUser) => {
   return { activities: result };
 };
 
+const getStudyProgress = async (user: IUser) => {
+  const sevenDaysAgo = new Date();
+  sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+
+  const allCompleted = await QuizSession.find({
+    user: user._id,
+    examType: user.plan as TExamTypes,
+    status: QUIZ_STATUS.COMPLETED,
+  })
+    .select("totalQuestions correctCount incorrectCount durationSeconds startedAt completedAt")
+    .lean();
+
+  let totalQuestionsPracticed = 0;
+  let totalCorrectAnswers = 0;
+  let totalStudyTimeSeconds = 0;
+
+  let last7Questions = 0;
+  let last7Correct = 0;
+  let last7StudyTime = 0;
+  let last7Quizzes = 0;
+
+  for (const s of allCompleted as any[]) {
+    const qCount = s.totalQuestions || 0;
+    const cCount = s.correctCount || 0;
+    const elapsed =
+      s.completedAt && s.startedAt
+        ? Math.max(
+            0,
+            Math.min(
+              s.durationSeconds || 3600,
+              Math.floor((new Date(s.completedAt).getTime() - new Date(s.startedAt).getTime()) / 1000)
+            )
+          )
+        : 0;
+
+    totalQuestionsPracticed += qCount;
+    totalCorrectAnswers += cCount;
+    totalStudyTimeSeconds += elapsed;
+
+    if (s.completedAt && new Date(s.completedAt) >= sevenDaysAgo) {
+      last7Questions += qCount;
+      last7Correct += cCount;
+      last7StudyTime += elapsed;
+      last7Quizzes += 1;
+    }
+  }
+
+  const accuracyPercent =
+    totalQuestionsPracticed > 0
+      ? Math.round((totalCorrectAnswers / totalQuestionsPracticed) * 100)
+      : 0;
+
+  return {
+    totalQuestionsPracticed,
+    questionsPracticed: totalQuestionsPracticed,
+    totalCorrectAnswers,
+    correctAnswers: totalCorrectAnswers,
+    accuracyPercent,
+    totalQuizzesCompleted: allCompleted.length,
+    totalStudyTimeSeconds,
+    studyTimeSeconds: totalStudyTimeSeconds,
+    last7Days: {
+      questionsPracticed: last7Questions,
+      correctAnswers: last7Correct,
+      studyTimeSeconds: last7StudyTime,
+      quizzesCompleted: last7Quizzes,
+    },
+  };
+};
+
 export const userDashboardService = {
     getExamReadiness,
     getWeakTopics,
     getInProgressSessions,
     getRecentActivity,
     getSubscription,
-    getPlatformStats
+    getPlatformStats,
+    getStudyProgress,
 }
 
 
