@@ -38,3 +38,4 @@ branch_structure.json
 .env
 firebase-config.json
 *firebase*.json
+src/scripts/
