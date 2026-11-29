@@ -15,6 +15,9 @@ export type TStandardizedPlanStatus =
 export interface IUserEntitlements {
   hasActiveSubscription: boolean;
   planStatus: TStandardizedPlanStatus;
+  planName: string | null;
+  packageDuration: string | null;
+  subscriptionStartDate: string | null;
   purchasedPlans: string[];
   purchasedFaculties: string[];
   subscriptionExpiresAt: string | null;
@@ -39,6 +42,9 @@ export const getUserEntitlements = async (
     return {
       hasActiveSubscription: false,
       planStatus: null,
+      planName: null,
+      packageDuration: null,
+      subscriptionStartDate: null,
       purchasedPlans: [],
       purchasedFaculties: [],
       subscriptionExpiresAt: null,
@@ -64,11 +70,32 @@ export const getUserEntitlements = async (
     return {
       hasActiveSubscription: false,
       planStatus: null,
+      planName: null,
+      packageDuration: null,
+      subscriptionStartDate: null,
       purchasedPlans: [],
       purchasedFaculties: [],
       subscriptionExpiresAt: null,
     };
   }
+
+  const computePackageDuration = (sub: any): string | null => {
+    const start = sub.activatedAt || sub.startDate || sub.createdAt;
+    const end = sub.expiryDate || sub.endDate;
+    if (!start || !end) return null;
+    const diffDays = Math.round((new Date(end).getTime() - new Date(start).getTime()) / (1000 * 60 * 60 * 24));
+    if (diffDays >= 330) return "1 Year";
+    if (diffDays >= 160) return "6 Months";
+    if (diffDays >= 75) return "3 Months";
+    if (diffDays >= 25) return "1 Month";
+    if (diffDays >= 6) return "1 Week";
+    return `${Math.max(1, diffDays)} Days`;
+  };
+
+  const primarySub = activeSubscriptions[0] as any;
+  const subscriptionStartDateRaw = primarySub?.activatedAt || primarySub?.startDate || primarySub?.createdAt;
+  const subscriptionStartDate = subscriptionStartDateRaw ? new Date(subscriptionStartDateRaw).toISOString() : null;
+  const packageDuration = primarySub ? computePackageDuration(primarySub) : null;
 
   const purchasedPlansSet = new Set<string>();
   let hasFullAccess = false;
@@ -134,6 +161,9 @@ export const getUserEntitlements = async (
     return {
       hasActiveSubscription: false,
       planStatus: null,
+      planName: null,
+      packageDuration: null,
+      subscriptionStartDate: null,
       purchasedPlans: [],
       purchasedFaculties: [],
       subscriptionExpiresAt: null,
@@ -154,9 +184,20 @@ export const getUserEntitlements = async (
 
   const purchasedFaculties = Array.from(purchasedFacultiesSet);
 
+  const planNameMap: Record<string, string> = {
+    full_access: "Full Access",
+    matura: "Matura",
+    semi_matura: "Semi-Matura",
+    provime: "Entrance Exams",
+  };
+  const planName = planStatus ? planNameMap[planStatus] || planStatus : null;
+
   return {
     hasActiveSubscription: true,
     planStatus,
+    planName,
+    packageDuration,
+    subscriptionStartDate,
     purchasedPlans,
     purchasedFaculties,
     subscriptionExpiresAt: latestExpiresAt ? latestExpiresAt.toISOString() : null,

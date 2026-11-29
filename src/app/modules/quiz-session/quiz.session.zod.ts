@@ -8,7 +8,7 @@ export const quizSessionSchema = z.object({
     facultyId: z.string({ message: "Faculty is required for provime" }).optional(),
     departmentIds: z.array(z.string({ message: "Department must be a string" })).optional(),
     questionCount: z.coerce.number({ message: "Question count must be a number" }).int({ message: "Question count must be an integer" }).min(1, { message: "Question count must be at least 1" }),
-    mode: z.enum(["timed", "untimed"]).optional().default("timed"),
+    mode: z.enum(["timed", "untimed"]).optional().default("untimed"),
     isTimed: z.boolean().optional(),
     durationMinutes: z.coerce.number().optional(),
 });

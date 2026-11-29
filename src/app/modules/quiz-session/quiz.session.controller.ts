@@ -159,11 +159,23 @@ const getQuizMapIntodb = asyncHandler(async (req: Request, res: Response) => {
   });
 });
 
+const deleteQuizSession = asyncHandler(async (req: Request, res: Response) => {
+  const { sessionId } = req.params;
+  const result = await quizSessionService.deleteQuizSession(sessionId as string, req.user._id);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: "Quiz session deleted successfully.",
+    data: result,
+  });
+});
+
 export const quizSessionController = {
   getOfficialQuizzes,
   getAdditionalQuizzes,
   startQuiz,
   completeQuiz,
+  deleteQuizSession,
   getQuizResult,
   getPracticeAvailability,
   getReviewQuiz,

@@ -15,8 +15,8 @@ const getQuestion = async (sessionId: string, userId: Types.ObjectId, index: num
   if (session.status !== "in_progress") throw new BadRequestError("Quiz is not in progress.");
   if (index >= session.totalQuestions) throw new BadRequestError("No more questions.");
 
-  // Persist current question index in database so user resumes from here if app closes
-  if (index >= 0 && index < session.totalQuestions && session.currentIndex !== index) {
+  // Persist current question index & last activity timestamp in database so user resumes from here if app closes
+  if (index >= 0 && index < session.totalQuestions) {
     await QuizSession.updateOne(
       { _id: session._id },
       { $set: { currentIndex: index } }

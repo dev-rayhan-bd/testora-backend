@@ -17,6 +17,7 @@ export interface IQuizSession {
   testId?: Types.ObjectId;
   title?: string;
   mode?: "timed" | "untimed";
+  year?: number | null;
   examType: TExamTypes;
   subjectIds: Types.ObjectId[];
   faculty?: Types.ObjectId;

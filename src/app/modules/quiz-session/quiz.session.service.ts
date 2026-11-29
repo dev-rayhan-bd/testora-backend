@@ -370,7 +370,8 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
 
   const questionIds = sorted.map((q) => q._id);
   const totalQuestions = questionIds.length;
-  const isUntimed = payload.mode === "untimed" || payload.isTimed === false;
+  // Practice defaults to untimed unless explicitly requested as timed
+  const isUntimed = payload.isTimed === true ? false : (payload.mode === "timed" ? false : true);
   let durationSeconds: number;
   if (isUntimed) {
     durationSeconds = 86400; // 24 hours for untimed simulation
@@ -426,6 +427,7 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     testId: test._id,
     title: sessionTitle,
     mode: isUntimed ? "untimed" : "timed",
+    year: (test as any).year || null,
     examType: user.plan as TExamTypes,
     subjectIds: requestedSubjectIds,
     questionIds,
@@ -628,7 +630,8 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
 
   const questionIds = allQuestions.map((q) => q._id);
   const totalQuestions = questionIds.length;
-  const isUntimed = payload.mode === "untimed" || payload.isTimed === false;
+  // Practice defaults to untimed unless explicitly requested as timed
+  const isUntimed = payload.isTimed === true ? false : (payload.mode === "timed" ? false : true);
   let durationSeconds: number;
   if (isUntimed) {
     durationSeconds = 86400;
@@ -719,6 +722,21 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
 
 // submit single answer
 
+const computeAttemptStats = (attempts: any[], totalQuestions: number) => {
+  const attemptMap = new Map<string, any>();
+  for (const a of attempts || []) {
+    if (a?.questionId) {
+      attemptMap.set(a.questionId.toString(), a);
+    }
+  }
+  const uniqueAttempts = Array.from(attemptMap.values());
+  const correctCount = uniqueAttempts.filter((a) => a.isCorrect).length;
+  const incorrectCount = uniqueAttempts.filter((a) => !a.isCorrect).length;
+  const answeredCount = uniqueAttempts.length;
+  const skippedCount = Math.max(0, totalQuestions - answeredCount);
+  return { attemptMap, uniqueAttempts, correctCount, incorrectCount, answeredCount, skippedCount };
+};
+
 // complete quiz session
 const completeQuiz = async (sessionId: string, user: IUser) => {
   const session = await QuizSession.findOne({
@@ -730,22 +748,26 @@ const completeQuiz = async (sessionId: string, user: IUser) => {
   if (session.status === "completed") throw new BadRequestError("Quiz already completed.");
   if (session.status === "expired") throw new BadRequestError("Quiz has expired.");
 
+  const { attemptMap, uniqueAttempts, correctCount, incorrectCount, skippedCount } =
+    computeAttemptStats(session.attempts, session.totalQuestions);
+
   await QuizSession.updateOne(
     { _id: session._id },
-    { $set: { status: "completed", completedAt: new Date() } }
+    {
+      $set: {
+        status: "completed",
+        completedAt: new Date(),
+        attempts: uniqueAttempts,
+        correctCount,
+        incorrectCount,
+      },
+    }
   );
 
-  const skippedCount =
-    session.totalQuestions - session.correctCount - session.incorrectCount;
-
-  const scorePercent = Math.round(
-    (session.correctCount / session.totalQuestions) * 100
-  );
-
-  // ── attempt map — O(1) lookup ──
-  const attemptMap = new Map(
-    session.attempts.map((a) => [a.questionId.toString(), a])
-  );
+  const scorePercent =
+    session.totalQuestions > 0
+      ? Math.round((correctCount / session.totalQuestions) * 100)
+      : 0;
 
   // ── questionId → subjectDoc lookup ──
   const questionSubjectLookup = new Map(
@@ -824,8 +846,8 @@ const completeQuiz = async (sessionId: string, user: IUser) => {
   return {
     sessionId: session._id,
     totalQuestions: session.totalQuestions,
-    correctCount: session.correctCount,
-    incorrectCount: session.incorrectCount,
+    correctCount,
+    incorrectCount,
     skippedCount,
     scorePercent,
     // subject-wise result — "Results by subject"
@@ -918,11 +940,13 @@ const getSessionStatus = async (sessionId: string, userId: Types.ObjectId) => {
   if (!session) throw new NotFoundError("Session not found.");
 
   const isUntimed = session.mode === "untimed" || session.durationSeconds >= 86400;
-  const answeredQuestionSet = new Set((session.attempts || []).map((a) => a.questionId.toString()));
+  const { attemptMap, correctCount, incorrectCount, answeredCount } =
+    computeAttemptStats(session.attempts, session.totalQuestions);
+
   let nextUnansweredIndex = 0;
   if (session.questionIds && session.questionIds.length > 0) {
     for (let i = 0; i < session.questionIds.length; i++) {
-      if (!answeredQuestionSet.has(session.questionIds[i].toString())) {
+      if (!attemptMap.has(session.questionIds[i].toString())) {
         nextUnansweredIndex = i;
         break;
       }
@@ -934,10 +958,10 @@ const getSessionStatus = async (sessionId: string, userId: Types.ObjectId) => {
     remainingSeconds: isUntimed ? 0 : Math.floor(getRemaining(session)),
     currentIndex: session.currentIndex,
     nextUnansweredIndex,
-    answeredCount: (session.attempts || []).length,
+    answeredCount,
     totalQuestions: session.totalQuestions,
-    correctCount: session.correctCount,
-    incorrectCount: session.incorrectCount,
+    correctCount,
+    incorrectCount,
     isUntimed,
     mode: session.mode || (isUntimed ? "untimed" : "timed"),
   };
@@ -955,9 +979,8 @@ const getQuizMap = async (sessionId: string, userId: Types.ObjectId) => {
   if (!session) throw new NotFoundError("Session not found.");
   if (session.status !== "in_progress") throw new BadRequestError("Quiz is not in progress.");
 
-  const answeredMap = new Map(
-    session.attempts.map((a) => [a.questionId.toString(), a])
-  );
+  const { attemptMap: answeredMap, answeredCount, skippedCount: unansweredCount } =
+    computeAttemptStats(session.attempts, session.totalQuestions);
   const markedSet = new Set(
     session.markedQuestionIds.map((id) => id.toString())
   );
@@ -1003,9 +1026,9 @@ const getQuizMap = async (sessionId: string, userId: Types.ObjectId) => {
 
   return {
     totalQuestions: session.totalQuestions,
-    answeredCount: session.attempts.length,
+    answeredCount,
     markedCount: session.markedQuestionIds.length,
-    unansweredCount: session.totalQuestions - session.attempts.length,
+    unansweredCount,
     questions,
   };
 }
@@ -1015,7 +1038,6 @@ const getQuizSummary = async (
   sessionId: string,
   userId: Types.ObjectId
 ) => {
-  console.log({ sessionId, userId })
   const session = await QuizSession.findOne({
     _id: new Types.ObjectId(sessionId),
     user: userId,
@@ -1024,9 +1046,9 @@ const getQuizSummary = async (
   if (!session) throw new NotFoundError("Session not found.");
   if (session.status !== "in_progress") throw new BadRequestError("Quiz is not in progress.");
 
-  const answeredCount = session.attempts.length;
+  const { answeredCount, skippedCount: unansweredCount } =
+    computeAttemptStats(session.attempts, session.totalQuestions);
   const markedCount = session.markedQuestionIds.length;
-  const unansweredCount = session.totalQuestions - answeredCount;
 
   return {
     totalQuestions: session.totalQuestions,
@@ -1034,6 +1056,22 @@ const getQuizSummary = async (
     unansweredCount,
     markedCount,
   };
+};
+
+// delete unfinished quiz session (DELETE /quiz/session/:sessionId)
+const deleteQuizSession = async (sessionId: string, userId: Types.ObjectId) => {
+  const session = await QuizSession.findOne({
+    _id: new Types.ObjectId(sessionId),
+    user: userId,
+  }).select("status");
+
+  if (!session) throw new NotFoundError("Session not found.");
+  if (session.status === "completed") {
+    throw new BadRequestError("Completed quiz sessions cannot be deleted.");
+  }
+
+  await QuizSession.deleteOne({ _id: session._id, user: userId });
+  return { sessionId };
 };
 
 // get completed quiz result (GET /quiz/result/:sessionId)
@@ -1048,17 +1086,13 @@ const getQuizResult = async (sessionId: string, user: IUser) => {
     throw new BadRequestError("Quiz is not completed yet.");
   }
 
-  const skippedCount =
-    session.totalQuestions - session.correctCount - session.incorrectCount;
+  const { attemptMap, correctCount, incorrectCount, skippedCount } =
+    computeAttemptStats(session.attempts, session.totalQuestions);
 
   const scorePercent =
     session.totalQuestions > 0
-      ? Math.round((session.correctCount / session.totalQuestions) * 100)
+      ? Math.round((correctCount / session.totalQuestions) * 100)
       : 0;
-
-  const attemptMap = new Map(
-    session.attempts.map((a) => [a.questionId.toString(), a])
-  );
 
   const questionSubjectLookup = new Map(
     session.questionSubjectMap.map((q) => [
@@ -1145,8 +1179,8 @@ const getQuizResult = async (sessionId: string, user: IUser) => {
     mode: session.mode || "timed",
     completedAt: session.completedAt || null,
     totalQuestions: session.totalQuestions,
-    correctCount: session.correctCount,
-    incorrectCount: session.incorrectCount,
+    correctCount,
+    incorrectCount,
     skippedCount,
     scorePercent,
     subjectResults: [...subjectResultMap.values()],
@@ -1355,6 +1389,7 @@ const getPracticeAvailability = async (
 export const quizSessionService = {
   startQuiz,
   completeQuiz,
+  deleteQuizSession,
   getQuizResult,
   getPracticeAvailability,
   getQuestionReview,

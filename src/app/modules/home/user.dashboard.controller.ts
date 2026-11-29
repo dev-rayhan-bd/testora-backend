@@ -6,7 +6,7 @@ import { userDashboardService } from "./user.dashboard.service";
 
 
 const getExamReadiness = asyncHandler(async (req: Request, res: Response) => {
-    const result = await userDashboardService.getExamReadiness(req.user);
+    const result = await userDashboardService.getExamReadiness(req.user, req.query);
     // console.log(result);
     sendResponse(res, {
         statusCode: StatusCodes.OK,
@@ -28,7 +28,7 @@ const getInProgressSessions = asyncHandler(async (req: Request, res: Response) =
 });
 
 const getRecentActivity = asyncHandler(async (req: Request, res: Response) => {
-    const result = await userDashboardService.getRecentActivity(req.user);
+    const result = await userDashboardService.getRecentActivity(req.user, req.query);
     sendResponse(res, {
         statusCode: StatusCodes.OK,
         success: true,

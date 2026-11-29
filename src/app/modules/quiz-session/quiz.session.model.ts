@@ -52,6 +52,10 @@ const QuizSessionSchema = new Schema<IQuizSession>(
       enum: ["timed", "untimed"],
       default: "timed",
     },
+    year: {
+      type: Number,
+      default: null,
+    },
     examType: {
       type: String,
       required: true,

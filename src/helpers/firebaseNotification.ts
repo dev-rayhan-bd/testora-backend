@@ -46,6 +46,8 @@ export const initFirebase = (): typeof admin | null => {
 export interface IPushNotificationPayload {
   title: string;
   body: string;
+  titleSq?: string;
+  bodySq?: string;
   data?: Record<string, string>;
   imageUrl?: string;
 }
@@ -159,20 +161,26 @@ export const sendPushNotificationToUser = async ({
   userId,
   title,
   body,
+  titleSq,
+  bodySq,
   data,
   imageUrl,
 }: ISendToUserOptions): Promise<{ success: boolean; messageId?: string; error?: string }> => {
-  const user = await User.findById(userId).select('fcmToken');
+  const user = await User.findById(userId).select('fcmToken language');
   if (!user || !user.fcmToken) {
     logger.warn(`Push notification skipped: User ${userId} has no registered FCM token.`);
     return { success: false, error: 'User does not have an active FCM token' };
   }
 
+  const isSq = user.language === 'albanian';
+  const localizedTitle = isSq && titleSq ? titleSq : title;
+  const localizedBody = isSq && bodySq ? bodySq : body;
+
   return await sendPushNotificationToToken({
     fcmToken: user.fcmToken,
     userId: user._id,
-    title,
-    body,
+    title: localizedTitle,
+    body: localizedBody,
     data,
     imageUrl,
   });

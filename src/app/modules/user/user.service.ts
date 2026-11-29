@@ -92,7 +92,7 @@ const createAccount = async (payload: TRegistrationPayload) => {
     lastName: lastName || null,
     fullName,
     fcmToken: payload.fcmToken || null,
-    avatar: randomUserImage(),
+    avatar: null,
     role: USER_ROLE.STUDENT,
     status: USER_STATUS.ACTIVE,
   });
@@ -200,6 +200,17 @@ const updateUserProfile = async (user: IUser, payload: TUserProfileUpdatePayload
   };
 };
 
+const STOCK_PLACEHOLDER_AVATARS = new Set([
+  'https://img.freepik.com/free-vector/blue-circle-with-white-user_78370-4707.jpg',
+  'https://cdn-icons-png.freepik.com/512/303/303593.png',
+  'https://cdn-icons-png.flaticon.com/512/306/306205.png',
+]);
+
+const sanitizeAvatar = (avatar?: string | null): string | null => {
+  if (!avatar || STOCK_PLACEHOLDER_AVATARS.has(avatar)) return null;
+  return avatar;
+};
+
 const getUserProfile = async (user: IUser) => {
   const entitlements = await getUserEntitlements(user);
   const split = resolveNames({ fullName: user.fullName });
@@ -210,10 +221,13 @@ const getUserProfile = async (user: IUser) => {
     fullName: user.fullName,
     email: user.email,
     city: user.city,
-    avatar: user.avatar,
+    avatar: sanitizeAvatar(user.avatar),
     plan: user.plan || null,
     language: user.language,
     planStatus: entitlements.planStatus,
+    planName: entitlements.planName,
+    packageDuration: entitlements.packageDuration,
+    subscriptionStartDate: entitlements.subscriptionStartDate,
     purchasedPlans: entitlements.purchasedPlans,
     purchasedFaculties: entitlements.purchasedFaculties,
     purchasedPrograms: entitlements.purchasedFaculties,

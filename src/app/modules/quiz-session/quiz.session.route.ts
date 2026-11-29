@@ -46,6 +46,12 @@ quizRouter.get(
   quizSessionController.getQuizResult,
 );
 
+quizRouter.delete(
+  '/session/:sessionId',
+  authMiddleware(USER_ROLE.STUDENT),
+  quizSessionController.deleteQuizSession,
+);
+
 quizRouter.post(
   '/start-full-simulation/:testId',
   authMiddleware(USER_ROLE.STUDENT),

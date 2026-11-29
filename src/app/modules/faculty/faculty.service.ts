@@ -65,6 +65,8 @@ const getAllFaculties = async (user:IUser) => {
     const formattedResult = result.map(faculty => ({
         faculty: faculty._id,
         name: user.language === USER_LANGUAGES.ENGLISH ? faculty.nameInEnglish : faculty.nameInAlbanian,
+        nameEn: faculty.nameInEnglish || faculty.name,
+        nameSq: faculty.nameInAlbanian || faculty.name,
         slug: faculty.slug,
     }));
 

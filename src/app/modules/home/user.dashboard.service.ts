@@ -6,31 +6,74 @@ import Test from "../test/test.model";
 import Subject from "../subject/subject.model";
 import { EXAM_TYPES, TExamTypes } from "../../../interfaces";
 
-const getExamReadiness = async (user: IUser) => {
+const getUniqueAttempts = (attempts: any[] = []) => {
+    const map = new Map<string, any>();
+    for (const a of attempts) {
+        if (a?.questionId) map.set(a.questionId.toString(), a);
+    }
+    return Array.from(map.values());
+};
+
+const FEEDBACK_MESSAGES = {
+    en: {
+        excellent: "Excellent preparation! Keep maintaining this consistency to achieve top scores.",
+        good: "You are making good progress. Focus more on weak subjects to improve your score.",
+        steady: "Steady progress. Increase daily practice and review difficult topics.",
+        keepGoing: "Keep practicing daily to build your confidence and readiness.",
+        start: "Start practicing quizzes to calculate your exam readiness score.",
+    },
+    sq: {
+        excellent: "Përgatitje e shkëlqyer! Vazhdoni me këtë ritëm për të arritur rezultate maksimale.",
+        good: "Po bëni progres të mirë. Fokusohuni më shumë te lëndët e dobëta për të përmirësuar rezultatin.",
+        steady: "Progres i qëndrueshëm. Rritni praktikën ditore dhe përsëritni temat e vështira.",
+        keepGoing: "Vazhdoni të praktikoni çdo ditë për të rritur besimin dhe gatishmërinë tuaj.",
+        start: "Filloni të praktikoni kuize për të llogaritur gatishmërinë tuaj për provim.",
+    },
+};
+
+const getExamReadiness = async (user: IUser, query: Record<string, unknown> = {}) => {
     const sevenDaysAgo = new Date();
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
-    // Fetch all completed sessions for this user & plan
-    const completedSessions = await QuizSession.find({
+    const selectedCategory =
+        (query.category as string) ||
+        (query.examType as string) ||
+        (user.plan as string);
+    const programFilter = (query.program as string) || (query.departmentId as string);
+
+    const sessionFilter: Record<string, unknown> = {
         user: user._id,
-        examType: user.plan as TExamTypes,
         status: QUIZ_STATUS.COMPLETED,
-    })
-    .select("correctCount totalQuestions completedAt startedAt durationSeconds testId attempts")
-    .sort({ completedAt: 1 })
-    .lean();
+    };
+    if (selectedCategory) {
+        sessionFilter.examType = selectedCategory as TExamTypes;
+    }
+    if (programFilter) {
+        sessionFilter.departmentIds = programFilter;
+    }
+
+    // Fetch all completed sessions for this user & category (including Free period results)
+    const completedSessions = await QuizSession.find(sessionFilter)
+        .select("correctCount totalQuestions completedAt startedAt durationSeconds testId attempts")
+        .sort({ completedAt: 1 })
+        .lean();
 
     const recentSessions = (completedSessions as any[]).filter(
         (s) => s.completedAt && new Date(s.completedAt) >= sevenDaysAgo
     );
 
-    // 1. Stats calculation (last 7 days activity, fallback to completed if no recent)
-    const targetSessions = recentSessions.length > 0 ? recentSessions : completedSessions;
-    const questionsPracticed = (targetSessions as any[]).reduce((sum, s) => sum + (s.totalQuestions || 0), 0);
-    const correctAnswers = (targetSessions as any[]).reduce((sum, s) => sum + (s.correctCount || 0), 0);
-
+    // 1. 7-day Stats calculation (strictly from answered questions, never totalQuestions)
+    let questionsPracticed = 0;
+    let correctAnswers = 0;
     let studyTimeSeconds = 0;
-    for (const s of targetSessions as any[]) {
+
+    for (const s of recentSessions as any[]) {
+        const uniqueAttempts = getUniqueAttempts(s.attempts || []);
+        const answered = uniqueAttempts.length;
+        const correct = uniqueAttempts.filter((a: any) => a.isCorrect).length;
+        questionsPracticed += answered;
+        correctAnswers += Math.min(correct, answered);
+
         if (s.completedAt && s.startedAt) {
             const timeDiff = Math.max(0, Math.floor((new Date(s.completedAt).getTime() - new Date(s.startedAt).getTime()) / 1000));
             studyTimeSeconds += (s.durationSeconds && s.durationSeconds < 86400) ? Math.min(timeDiff, s.durationSeconds) : timeDiff;
@@ -38,50 +81,47 @@ const getExamReadiness = async (user: IUser) => {
             studyTimeSeconds += s.durationSeconds;
         }
     }
+    // Safety invariant: correctAnswers can never exceed questionsPracticed
+    correctAnswers = Math.min(correctAnswers, questionsPracticed);
+
     const hours = Math.floor(studyTimeSeconds / 3600);
     const minutes = Math.floor((studyTimeSeconds % 3600) / 60);
     const studyTimeFormatted = `${hours}h ${minutes}m`;
 
-    const mockTestsCompleted = (targetSessions as any[]).filter((s) => s.testId).length;
+    const mockTestsCompleted = (recentSessions as any[]).filter((s) => Boolean(s.testId)).length;
 
     // 2. Readiness percent
     const readinessPercent = questionsPracticed > 0 ? Math.round((correctAnswers / questionsPracticed) * 100) : 0;
 
-    // 3. Feedback message
-    let feedbackMessage = "You are making good progress. Focus more on weak subjects to improve your score.";
-    if (readinessPercent >= 80) {
-        feedbackMessage = "Excellent preparation! Keep maintaining this consistency to achieve top scores.";
-    } else if (readinessPercent >= 60) {
-        feedbackMessage = "You are making good progress. Focus more on weak subjects to improve your score.";
-    } else if (readinessPercent >= 40) {
-        feedbackMessage = "Steady progress. Increase daily practice and review difficult topics.";
-    } else if (readinessPercent > 0) {
-        feedbackMessage = "Keep practicing daily to build your confidence and readiness.";
-    } else {
-        feedbackMessage = "Start practicing quizzes to calculate your exam readiness score.";
-    }
+    // 3. Localized feedback message
+    const isSq = user.language === "albanian";
+    const msgs = isSq ? FEEDBACK_MESSAGES.sq : FEEDBACK_MESSAGES.en;
+    let feedbackMessage = msgs.start;
+    if (readinessPercent >= 80) feedbackMessage = msgs.excellent;
+    else if (readinessPercent >= 60) feedbackMessage = msgs.good;
+    else if (readinessPercent >= 40) feedbackMessage = msgs.steady;
+    else if (readinessPercent > 0) feedbackMessage = msgs.keepGoing;
 
-    // 4. Subject performance from attempts
-    const subjectMap: Record<string, { total: number; correct: number }> = {};
-    for (const s of (completedSessions as any[])) {
-        if (s.attempts && Array.isArray(s.attempts)) {
-            for (const att of s.attempts) {
-                if (att.subjectId) {
-                    const subId = att.subjectId.toString();
-                    if (!subjectMap[subId]) {
-                        subjectMap[subId] = { total: 0, correct: 0 };
-                    }
-                    subjectMap[subId].total += 1;
-                    if (att.isCorrect) {
-                        subjectMap[subId].correct += 1;
-                    }
+    // 4. Last 7 days Subject performance from deduplicated attempts
+    const subjectMap: Record<string, { practiced: number; correct: number }> = {};
+    for (const s of (recentSessions as any[])) {
+        const uniqueAttempts = getUniqueAttempts(s.attempts || []);
+        for (const att of uniqueAttempts) {
+            if (att.subjectId) {
+                const subId = att.subjectId.toString();
+                if (!subjectMap[subId]) {
+                    subjectMap[subId] = { practiced: 0, correct: 0 };
+                }
+                subjectMap[subId].practiced += 1;
+                if (att.isCorrect) {
+                    subjectMap[subId].correct += 1;
                 }
             }
         }
     }
 
     let subjects = await Subject.find({
-        examType: user.plan as TExamTypes,
+        examType: (selectedCategory || user.plan) as TExamTypes,
         $or: [{ isActive: true }, { isActive: { $exists: false } }],
     })
     .select("_id name nameInEnglish nameInAlbanian")
@@ -89,24 +129,32 @@ const getExamReadiness = async (user: IUser) => {
 
     if (subjects.length === 0) {
         subjects = await Subject.find({
-            examType: user.plan as TExamTypes,
+            examType: (selectedCategory || user.plan) as TExamTypes,
         })
         .select("_id name nameInEnglish nameInAlbanian")
         .lean();
     }
 
     const subjectPerformance = (subjects as any[]).map((sub) => {
-        const stats = subjectMap[sub._id.toString()] || { total: 0, correct: 0 };
-        const percent = stats.total > 0 ? Math.round((stats.correct / stats.total) * 100) : 0;
-        const name = user.language === "english" ? (sub.nameInEnglish || sub.name) : (sub.nameInAlbanian || sub.name);
+        const stats = subjectMap[sub._id.toString()] || { practiced: 0, correct: 0 };
+        const practiced = stats.practiced;
+        const correct = Math.min(stats.correct, practiced);
+        const percent = practiced > 0 ? Math.round((correct / practiced) * 100) : 0;
+        const nameEn = sub.nameInEnglish || sub.name;
+        const nameSq = sub.nameInAlbanian || sub.name;
+        const name = user.language === "english" ? nameEn : nameSq;
         return {
             subjectId: sub._id.toString(),
             name,
+            nameEn,
+            nameSq,
+            practiced,
+            correct,
             percent,
         };
     });
 
-    // 5. Recent progress (last 7 days)
+    // 5. Recent progress (last 7 days) — counted from answered questions
     const dayLabels = ["S", "M", "T", "W", "T", "F", "S"];
     const recentProgress = [];
     const today = new Date();
@@ -121,8 +169,14 @@ const getExamReadiness = async (user: IUser) => {
             return new Date(s.completedAt).toISOString().split("T")[0] === dateStr;
         });
 
-        const dayQuestions = daySessions.reduce((sum, s) => sum + (s.totalQuestions || 0), 0);
-        const dayCorrect = daySessions.reduce((sum, s) => sum + (s.correctCount || 0), 0);
+        let dayQuestions = 0;
+        let dayCorrect = 0;
+        for (const ds of daySessions) {
+            const uniqueAtt = getUniqueAttempts(ds.attempts || []);
+            dayQuestions += uniqueAtt.length;
+            dayCorrect += uniqueAtt.filter((a: any) => a.isCorrect).length;
+        }
+        dayCorrect = Math.min(dayCorrect, dayQuestions);
         const scorePercent = dayQuestions > 0 ? Math.round((dayCorrect / dayQuestions) * 100) : 0;
 
         recentProgress.push({
@@ -134,6 +188,7 @@ const getExamReadiness = async (user: IUser) => {
     }
 
     return {
+        category: selectedCategory || null,
         readinessPercent,
         feedbackMessage,
         stats: {
@@ -262,7 +317,7 @@ const getInProgressSessions = async (user: IUser) => {
         examType: user.plan as TExamTypes,
         status: { $in: [QUIZ_STATUS.IN_PROGRESS] },
     })
-        .select("title testId examType subjectIds mode durationSeconds startedAt currentIndex totalQuestions attempts status questionIds updatedAt")
+        .select("title testId examType subjectIds year mode durationSeconds startedAt currentIndex totalQuestions attempts status questionIds updatedAt")
         .populate({
             path: "testId",
             select: "title year faculty departments mandatorySubjects electiveSubjects",
@@ -370,24 +425,38 @@ const getInProgressSessions = async (user: IUser) => {
                 ? user.faculty
                 : null;
 
+        const firstSubject = subjectsList[0] as any;
+        const subjectId = firstSubject?._id ?? null;
+        const subjectNameEn = firstSubject ? (firstSubject.nameInEnglish || firstSubject.name) : null;
+        const subjectNameSq = firstSubject ? (firstSubject.nameInAlbanian || firstSubject.name) : null;
+        const subjectName = firstSubject
+            ? (user.language === "english" ? subjectNameEn : subjectNameSq)
+            : null;
+
         return {
             sessionId: s._id,
             title,
             quizType: testDoc?._id ? "simulation" : "practice",
             examType: s.examType,
-            year: testDoc?.year ?? null,
+            year: s.year ?? testDoc?.year ?? null,
+            testId: testDoc?._id ?? null,
             testTitle: testDoc?.title ?? null,
+            subjectId,
+            subjectName,
+            subjectNameEn,
+            subjectNameSq,
             electiveSubjectName: electiveSubjectName || null,
             programName,
             status: s.isExpired ? "expired" : "in_progress",
             currentIndex: s.currentIndex,
             nextUnansweredIndex,
-            answeredCount: (s.attempts || []).length,
+            answeredCount: getUniqueAttempts(s.attempts || []).length,
             totalQuestions: s.totalQuestions,
             remainingSeconds: s.isUntimed ? 0 : Math.floor(s.remainingSeconds),
             isUntimed: s.isUntimed,
             mode: s.mode || (s.isUntimed ? "untimed" : "timed"),
             startedAt: s.startedAt,
+            lastActivityAt: s.updatedAt || s.startedAt,
         };
     });
 
@@ -395,13 +464,25 @@ const getInProgressSessions = async (user: IUser) => {
 };
 
 
-const getRecentActivity = async (user: IUser) => {
-  const sessions = await QuizSession.find({
-    user:     user._id,
-    examType: user.plan as TExamTypes,
-    status:   QUIZ_STATUS.COMPLETED,
-  })
-    .select("title testId examType subjectIds correctCount totalQuestions completedAt")
+const getRecentActivity = async (user: IUser, query: Record<string, unknown> = {}) => {
+  const hasPagination = query.page !== undefined || query.limit !== undefined;
+  const page = Math.max(1, Number(query.page) || 1);
+  const limit = hasPagination ? Math.max(1, Number(query.limit) || 20) : 0;
+  const skip = hasPagination ? (page - 1) * limit : 0;
+
+  const selectedCategory =
+    (query.category as string) ||
+    (query.examType as string) ||
+    (user.plan as string);
+
+  const filter: Record<string, unknown> = {
+    user: user._id,
+    ...(selectedCategory ? { examType: selectedCategory as TExamTypes } : {}),
+    status: QUIZ_STATUS.COMPLETED,
+  };
+
+  const sessionQuery = QuizSession.find(filter)
+    .select("title testId examType subjectIds year mode correctCount totalQuestions attempts completedAt")
     .populate({
       path: "testId",
       select: "title year faculty departments electiveSubjects",
@@ -412,14 +493,25 @@ const getRecentActivity = async (user: IUser) => {
       ],
     })
     .populate("subjectIds", "name nameInEnglish nameInAlbanian")
-    .sort({ completedAt: -1 })
-    .limit(10)
-    .lean();
+    .sort({ completedAt: -1 });
+
+  if (hasPagination) {
+    sessionQuery.skip(skip).limit(limit);
+  }
+
+  const [sessions, total] = await Promise.all([
+    sessionQuery.lean(),
+    QuizSession.countDocuments(filter),
+  ]);
  
   const now    = new Date();
   const result = (sessions as any[]).map((s) => {
+    const uniqueAtt = getUniqueAttempts(s.attempts || []);
+    const computedCorrect = uniqueAtt.length > 0
+      ? uniqueAtt.filter((a: any) => a.isCorrect).length
+      : (s.correctCount || 0);
     const scorePercent = s.totalQuestions > 0
-      ? Math.round((s.correctCount / s.totalQuestions) * 100)
+      ? Math.round((computedCorrect / s.totalQuestions) * 100)
       : 0;
  
     // time ago
@@ -476,6 +568,14 @@ const getRecentActivity = async (user: IUser) => {
       .filter(Boolean)
       .join(", ");
 
+    const firstSubject = subjectsList[0] as any;
+    const subjectId = firstSubject?._id ?? null;
+    const subjectNameEn = firstSubject ? (firstSubject.nameInEnglish || firstSubject.name) : null;
+    const subjectNameSq = firstSubject ? (firstSubject.nameInAlbanian || firstSubject.name) : null;
+    const subjectName = firstSubject
+      ? (user.language === "english" ? subjectNameEn : subjectNameSq)
+      : null;
+
     const title = testDoc?.title || s.title || (subjectNames ? subjectNames : s.examType);
  
     return {
@@ -483,19 +583,34 @@ const getRecentActivity = async (user: IUser) => {
       title,
       quizType:      testDoc?._id ? "simulation" : "practice",
       examType:      s.examType,
-      year:          testDoc?.year ?? null,
+      mode:          s.mode || (testDoc?._id ? "timed" : "untimed"),
+      year:          s.year ?? testDoc?.year ?? null,
+      testId:        testDoc?._id ?? null,
       testTitle:     testDoc?.title ?? null,
+      subjectId,
+      subjectName,
+      subjectNameEn,
+      subjectNameSq,
       electiveSubjectName,
       programName,
       subjectNames:  subjectNames || title,
       scorePercent,
-      score:         `${s.correctCount}/${s.totalQuestions}`,
+      score:         `${computedCorrect}/${s.totalQuestions}`,
       completedAt:   s.completedAt,
       timeAgo,
     };
   });
  
-  return { activities: result };
+  return {
+    activities: result,
+    total,
+    meta: {
+      total,
+      page,
+      limit: hasPagination ? limit : total,
+      totalPages: hasPagination ? Math.ceil(total / limit) : 1,
+    },
+  };
 };
 
 const getStudyProgress = async (user: IUser, query: Record<string, unknown> = {}) => {
@@ -503,8 +618,8 @@ const getStudyProgress = async (user: IUser, query: Record<string, unknown> = {}
   sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
 
   const selectedCategory =
-    (query.examType as string) ||
     (query.category as string) ||
+    (query.examType as string) ||
     (user.plan as string);
 
   const allCompleted = await QuizSession.find({
@@ -512,13 +627,14 @@ const getStudyProgress = async (user: IUser, query: Record<string, unknown> = {}
     ...(selectedCategory ? { examType: selectedCategory as TExamTypes } : {}),
     status: QUIZ_STATUS.COMPLETED,
   })
-    .select("totalQuestions correctCount incorrectCount durationSeconds startedAt completedAt")
+    .select("testId totalQuestions correctCount incorrectCount attempts durationSeconds startedAt completedAt")
     .lean();
 
   let totalQuestionsPracticed = 0;
   let totalCorrectAnswers = 0;
   let totalStudyTimeSeconds = 0;
   let bestScorePercent = 0;
+  let mockTestsCompleted = 0;
 
   let last7Questions = 0;
   let last7Correct = 0;
@@ -526,11 +642,17 @@ const getStudyProgress = async (user: IUser, query: Record<string, unknown> = {}
   let last7Quizzes = 0;
 
   for (const s of allCompleted as any[]) {
-    const qCount = s.totalQuestions || 0;
-    const cCount = s.correctCount || 0;
-    const sessionScore = qCount > 0 ? Math.round((cCount / qCount) * 100) : 0;
+    const uniqueAtt = getUniqueAttempts(s.attempts || []);
+    // Count ONLY actually answered questions, never totalQuestions
+    const answeredCount = uniqueAtt.length;
+    const cCount = uniqueAtt.filter((a: any) => a.isCorrect).length;
+    const qTotal = s.totalQuestions || 0;
+    const sessionScore = qTotal > 0 ? Math.round((cCount / qTotal) * 100) : 0;
     if (sessionScore > bestScorePercent) {
       bestScorePercent = sessionScore;
+    }
+    if (s.testId) {
+      mockTestsCompleted += 1;
     }
 
     const elapsed =
@@ -538,18 +660,18 @@ const getStudyProgress = async (user: IUser, query: Record<string, unknown> = {}
         ? Math.max(
             0,
             Math.min(
-              s.durationSeconds || 3600,
+              s.durationSeconds && s.durationSeconds < 86400 ? s.durationSeconds : 3600,
               Math.floor((new Date(s.completedAt).getTime() - new Date(s.startedAt).getTime()) / 1000)
             )
           )
         : 0;
 
-    totalQuestionsPracticed += qCount;
+    totalQuestionsPracticed += answeredCount;
     totalCorrectAnswers += cCount;
     totalStudyTimeSeconds += elapsed;
 
     if (s.completedAt && new Date(s.completedAt) >= sevenDaysAgo) {
-      last7Questions += qCount;
+      last7Questions += answeredCount;
       last7Correct += cCount;
       last7StudyTime += elapsed;
       last7Quizzes += 1;
@@ -564,6 +686,7 @@ const getStudyProgress = async (user: IUser, query: Record<string, unknown> = {}
   return {
     category: selectedCategory || null,
     quizzesTaken: allCompleted.length,
+    mockTestsCompleted,
     questionsPracticed: totalQuestionsPracticed,
     bestScorePercent,
     totalQuestionsPracticed,
