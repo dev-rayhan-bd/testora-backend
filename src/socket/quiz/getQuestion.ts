@@ -69,12 +69,12 @@ const getQuestion = async (sessionId: string, userId: Types.ObjectId, index: num
       ? index + 1 === passageMapEntry.start   // start 1-based
       : false;
 
-    const pImg = isFirstOfPassage ? (passageObj.passageImageUrl ?? null) : null;
+    const pImg = passageObj.passageImageUrl ?? null;
     passageData = {
       _id: passageObj._id,
       passageCode: passageObj.passageCode ?? null,
-      title: isFirstOfPassage ? (passageObj.title ?? null) : null,
-      content: isFirstOfPassage ? (passageObj.content ?? null) : null,
+      title: passageObj.title ?? null,
+      content: passageObj.content ?? null,
       passageImageUrl: pImg,
       passageImage: pImg,
       imageUrl: pImg,

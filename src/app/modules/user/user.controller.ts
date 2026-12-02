@@ -108,6 +108,16 @@ const testPushNotification = asyncHandler(async (req: Request, res: Response) =>
   });
 });
 
+const removeUserProfileImage = asyncHandler(async (req: Request, res: Response) => {
+  const result = await userService.removeUserProfileImage(req.user);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Profile image removed successfully',
+    data: result,
+  });
+});
+
 export const userController = {
   createAccountIntoDb,
   choosePlanIntoDb,
@@ -115,6 +125,7 @@ export const userController = {
   updateUserProfile,
   changeLanguageIntoDb,
   updateUserProfileImage,
+  removeUserProfileImage,
   getUserProfile,
   updateFcmToken,
   testPushNotification,

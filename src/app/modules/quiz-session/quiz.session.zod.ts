@@ -18,6 +18,8 @@ const fullSimulationSchema = z.object({
     departments: z.array(z.string({ message: "Department ID must be a string" })).optional(),
     mode: z.enum(["timed", "untimed"]).optional().default("timed"),
     isTimed: z.boolean().optional(),
+    restart: z.boolean().optional(),
+    forceNew: z.boolean().optional(),
 }).superRefine((data, ctx) => {
     if (data.subjects?.length === 0 && data.departments?.length === 0) {
         ctx.addIssue({

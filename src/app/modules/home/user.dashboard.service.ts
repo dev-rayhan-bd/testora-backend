@@ -343,7 +343,25 @@ const getInProgressSessions = async (user: IUser) => {
 
         const isExpired = !isUntimed && (s.status === QUIZ_STATUS.EXPIRED || remainingSeconds <= 0);
         if (isExpired) {
-            continue; // Skip expired sessions
+            // Auto-complete expired timed sessions immediately so they move out of Continue Where You Left Off
+            if (s.status === QUIZ_STATUS.IN_PROGRESS) {
+                const uniqueAtt = getUniqueAttempts(s.attempts || []);
+                const cCount = uniqueAtt.filter((a: any) => a.isCorrect).length;
+                const incCount = uniqueAtt.filter((a: any) => !a.isCorrect).length;
+                await QuizSession.updateOne(
+                    { _id: s._id, status: QUIZ_STATUS.IN_PROGRESS },
+                    {
+                        $set: {
+                            status: QUIZ_STATUS.COMPLETED,
+                            completedAt: new Date(expireAt),
+                            attempts: uniqueAtt,
+                            correctCount: cCount,
+                            incorrectCount: incCount,
+                        },
+                    }
+                );
+            }
+            continue; // Skip expired/completed sessions
         }
 
         // Generate combination key

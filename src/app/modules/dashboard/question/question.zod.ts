@@ -286,6 +286,10 @@ export const createDashboardTestSchema = z.object({
   faculty: z.string().optional(),
   departments: z.array(z.string()).optional(),
   questionIds: z.array(z.string()).optional(),
+  durationMinutes: z.preprocess(
+    (val) => (val === "" || val === undefined ? undefined : val === null ? null : Number(val)),
+    z.number().int().positive("Duration must be a positive whole number").nullable().optional()
+  ),
 });
 
 export const updateDashboardTestSchema = createDashboardTestSchema.partial();

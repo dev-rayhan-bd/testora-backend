@@ -74,6 +74,18 @@ userRouter.patch(
   userController.updateUserProfileImage,
 );
 
+userRouter.delete(
+  '/profile-image',
+  authMiddleware(USER_ROLE.STUDENT, USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN),
+  userController.removeUserProfileImage,
+);
+
+userRouter.delete(
+  '/remove-profile-image',
+  authMiddleware(USER_ROLE.STUDENT, USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN),
+  userController.removeUserProfileImage,
+);
+
 userRouter.get(
   '/get-profile',
   authMiddleware(USER_ROLE.STUDENT, USER_ROLE.ADMIN, USER_ROLE.SUPER_ADMIN),

@@ -155,6 +155,21 @@ const updateUserProfileImage = async (user: IUser, files: TProfileImage) => {
   return { avatar: newProfileImageUrl };
 };
 
+const removeUserProfileImage = async (user: IUser) => {
+  const oldAvatarUrl = user.avatar;
+  await User.findByIdAndUpdate(user._id, { $set: { avatar: null } });
+
+  if (oldAvatarUrl && !STOCK_PLACEHOLDER_AVATARS.has(oldAvatarUrl)) {
+    try {
+      await deleteImageFromCloudinary(oldAvatarUrl);
+    } catch {
+      // Ignore storage cleanup errors so DB removal succeeds
+    }
+  }
+
+  return { avatar: null };
+};
+
 const updateUserLanguage = async (user: IUser, payload: TUserLanguagePayload) => {
 
   const result = await User.findByIdAndUpdate(
@@ -223,6 +238,8 @@ const getUserProfile = async (user: IUser) => {
     city: user.city,
     avatar: sanitizeAvatar(user.avatar),
     plan: user.plan || null,
+    faculty: user.faculty || null,
+    activeProgram: user.activeProgram || null,
     language: user.language,
     planStatus: entitlements.planStatus,
     planName: entitlements.planName,
@@ -235,7 +252,18 @@ const getUserProfile = async (user: IUser) => {
   };
 };
 
-const choosePlan = async (user: IUser, payload: { plan: string, faculty?: string }) => {
+const choosePlan = async (
+  user: IUser,
+  payload: {
+    plan: string;
+    faculty?: string;
+    activeProgram?: string;
+    program?: string;
+    programId?: string;
+    department?: string;
+    departmentId?: string;
+  }
+) => {
   user.plan = payload.plan;
   if (payload.plan === 'provime' && payload.faculty) {
     let facultyDoc = null;
@@ -252,9 +280,18 @@ const choosePlan = async (user: IUser, payload: { plan: string, faculty?: string
     user.faculty = facultyDoc.name;
     // Note: choosePlan is only selecting the target browsing category/faculty.
     // It does NOT purchase the faculty (purchasedFaculties is only updated upon successful payment verification).
-  } else if (payload.plan !== 'provime') {
-    user.faculty = undefined;
   }
+
+  const chosenProgram =
+    payload.activeProgram ||
+    payload.programId ||
+    payload.program ||
+    payload.departmentId ||
+    payload.department;
+  if (payload.plan === 'provime' && chosenProgram !== undefined) {
+    user.activeProgram = chosenProgram ? String(chosenProgram) : null;
+  }
+
   await user.save();
   return null;
 };
@@ -262,12 +299,15 @@ const choosePlan = async (user: IUser, payload: { plan: string, faculty?: string
 
 const getUserPlan = async (user: IUser) => {
   let faculty = null;
+  let activeProgram = null;
   if (user.plan === 'provime') {
     faculty = user.faculty ? user.faculty : null;
+    activeProgram = user.activeProgram ? user.activeProgram : null;
   }
   return {
     plan: user.plan ? user.plan : null,
-    faculty: faculty
+    faculty,
+    activeProgram,
   };
 };
 
@@ -314,6 +354,7 @@ export const userService = {
   getUserPlan,
   updateUserLanguage,
   updateUserProfileImage,
+  removeUserProfileImage,
   updateUserProfile,
   getUserProfile,
   updateFcmToken,

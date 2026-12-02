@@ -31,6 +31,7 @@ export interface IUser extends Document {
   };
   plan?: string;
   faculty?: string;
+  activeProgram?: string | null;
   purchasedFaculties?: Types.ObjectId[];
   subscription?: Types.ObjectId;
   language?: TUserLanguages;

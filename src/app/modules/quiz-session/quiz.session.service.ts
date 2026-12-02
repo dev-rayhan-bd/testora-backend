@@ -88,7 +88,7 @@ const formatSimulationQuizzes = async (quizzes: any[], user: IUser) => {
       const durationMinutes =
         rawDuration && Number(rawDuration) > 0
           ? Number(rawDuration)
-          : effectiveTotal;
+          : null;
 
       return {
         _id: quiz._id,
@@ -296,13 +296,32 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
 
   const sessionTitle = electiveSubjectName ? `${test.title} – ${electiveSubjectName}` : test.title;
 
-  // ── Check if an unfinished session already exists for this exact test & subject combination ──
-  const existingSameCombo = await QuizSession.findOne({
+  const hasConfiguredDuration = Boolean(
+    (test as any).durationMinutes && Number((test as any).durationMinutes) > 0
+  );
+  // If test has no configured duration, only Untimed mode is permitted (no 1-min fallback)
+  const isUntimed =
+    payload.mode === "untimed" || payload.isTimed === false || !hasConfiguredDuration;
+  const targetMode: "timed" | "untimed" = isUntimed ? "untimed" : "timed";
+  const requestedDeptIds = (payload.departments || []).map((id) => new Types.ObjectId(id));
+  const isRestart = Boolean(payload.restart || (payload as any).forceNew);
+
+  // ── Check if an unfinished session already exists for this exact test, subject, program & mode ──
+  const comboFilter: any = {
     user: user._id,
     testId: test._id,
     status: QUIZ_STATUS.IN_PROGRESS,
-    ...(requestedSubjectIds.length > 0 ? { subjectIds: { $all: requestedSubjectIds, $size: requestedSubjectIds.length } } : {}),
-  }).sort({ updatedAt: -1 });
+    mode: targetMode,
+  };
+  if (requestedSubjectIds.length > 0) {
+    comboFilter.subjectIds = { $all: requestedSubjectIds, $size: requestedSubjectIds.length };
+  }
+  if (requestedDeptIds.length > 0) {
+    comboFilter.departmentIds = { $all: requestedDeptIds, $size: requestedDeptIds.length };
+  }
+
+  const existingSameCombo = await QuizSession.findOne(comboFilter).sort({ updatedAt: -1 });
+  let sessionToReplaceId: Types.ObjectId | null = null;
 
   if (existingSameCombo) {
     const now = new Date();
@@ -310,7 +329,22 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     const expireAt = new Date(existingSameCombo.startedAt).getTime() + existingSameCombo.durationSeconds * 1000;
     const remainingSeconds = isUntimedExisting ? 0 : Math.max(0, Math.floor((expireAt - now.getTime()) / 1000));
 
-    if (isUntimedExisting || remainingSeconds > 0) {
+    if (!isUntimedExisting && remainingSeconds <= 0) {
+      // Auto-complete expired timed session instead of keeping it unfinished
+      const stats = computeAttemptStats(existingSameCombo.attempts, existingSameCombo.totalQuestions);
+      await QuizSession.updateOne(
+        { _id: existingSameCombo._id },
+        {
+          $set: {
+            status: QUIZ_STATUS.COMPLETED,
+            completedAt: new Date(expireAt),
+            attempts: stats.uniqueAttempts,
+            correctCount: stats.correctCount,
+            incorrectCount: stats.incorrectCount,
+          },
+        }
+      );
+    } else if (!isRestart) {
       // Resume existing unfinished attempt
       return {
         sessionId: existingSameCombo._id,
@@ -325,19 +359,21 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
         isResumed: true,
       };
     } else {
-      existingSameCombo.status = QUIZ_STATUS.EXPIRED;
-      await existingSameCombo.save();
+      // Mark for replacement ONLY after the new clean attempt is created
+      sessionToReplaceId = existingSameCombo._id as Types.ObjectId;
     }
   }
 
-  const activeCount = await QuizSession.countDocuments({
-    user: user._id,
-    status: QUIZ_STATUS.IN_PROGRESS,
-  });
-  if (activeCount >= 5) {
-    throw new BadRequestError(
-      "You already have many active quiz sessions. Please complete or wait for them to expire."
-    );
+  if (!sessionToReplaceId) {
+    const activeCount = await QuizSession.countDocuments({
+      user: user._id,
+      status: QUIZ_STATUS.IN_PROGRESS,
+    });
+    if (activeCount >= 5) {
+      throw new BadRequestError(
+        "You already have many active quiz sessions. Please complete or wait for them to expire."
+      );
+    }
   }
 
   // ── Test-er testIds array e current test._id ase emon question khujo ──
@@ -370,16 +406,9 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
 
   const questionIds = sorted.map((q) => q._id);
   const totalQuestions = questionIds.length;
-  // Practice defaults to untimed unless explicitly requested as timed
-  const isUntimed = payload.isTimed === true ? false : (payload.mode === "timed" ? false : true);
-  let durationSeconds: number;
-  if (isUntimed) {
-    durationSeconds = 86400; // 24 hours for untimed simulation
-  } else if ((test as any).durationMinutes && (test as any).durationMinutes > 0) {
-    durationSeconds = (test as any).durationMinutes * 60;
-  } else {
-    durationSeconds = totalQuestions * 60; // 1 min per question fallback
-  }
+  const durationSeconds = isUntimed
+    ? 86400
+    : Number((test as any).durationMinutes) * 60;
   const startedAt = new Date();
 
   // ── questionSubjectMap ──
@@ -426,10 +455,11 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     user: user._id,
     testId: test._id,
     title: sessionTitle,
-    mode: isUntimed ? "untimed" : "timed",
+    mode: targetMode,
     year: (test as any).year || null,
     examType: user.plan as TExamTypes,
     subjectIds: requestedSubjectIds,
+    ...(requestedDeptIds.length > 0 && { departmentIds: requestedDeptIds }),
     questionIds,
     totalQuestions,
     durationSeconds,
@@ -443,6 +473,10 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     startedAt,
   });
 
+  if (sessionToReplaceId) {
+    await QuizSession.deleteOne({ _id: sessionToReplaceId, user: user._id });
+  }
+
   return {
     sessionId: (session as any)._id,
     title: sessionTitle,
@@ -450,9 +484,10 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     durationSeconds,
     remainingSeconds: isUntimed ? 0 : durationSeconds,
     isUntimed,
-    mode: isUntimed ? "untimed" : "timed",
+    mode: targetMode,
     currentIndex: 0,
     currentQuestionId: questionIds[0],
+    isRestarted: Boolean(sessionToReplaceId),
   };
 };
 
@@ -940,8 +975,27 @@ const getSessionStatus = async (sessionId: string, userId: Types.ObjectId) => {
   if (!session) throw new NotFoundError("Session not found.");
 
   const isUntimed = session.mode === "untimed" || session.durationSeconds >= 86400;
-  const { attemptMap, correctCount, incorrectCount, answeredCount } =
+  const remainingSeconds = isUntimed ? 0 : Math.floor(getRemaining(session));
+  const { attemptMap, uniqueAttempts, correctCount, incorrectCount, answeredCount } =
     computeAttemptStats(session.attempts, session.totalQuestions);
+
+  let currentStatus = session.status;
+  if (session.status === QUIZ_STATUS.IN_PROGRESS && !isUntimed && remainingSeconds <= 0) {
+    const expireAt = new Date(new Date(session.startedAt).getTime() + session.durationSeconds * 1000);
+    await QuizSession.updateOne(
+      { _id: session._id, status: QUIZ_STATUS.IN_PROGRESS },
+      {
+        $set: {
+          status: QUIZ_STATUS.COMPLETED,
+          completedAt: expireAt,
+          attempts: uniqueAttempts,
+          correctCount,
+          incorrectCount,
+        },
+      }
+    );
+    currentStatus = QUIZ_STATUS.COMPLETED;
+  }
 
   let nextUnansweredIndex = 0;
   if (session.questionIds && session.questionIds.length > 0) {
@@ -954,8 +1008,8 @@ const getSessionStatus = async (sessionId: string, userId: Types.ObjectId) => {
   }
 
   return {
-    status: session.status,
-    remainingSeconds: isUntimed ? 0 : Math.floor(getRemaining(session)),
+    status: currentStatus,
+    remainingSeconds,
     currentIndex: session.currentIndex,
     nextUnansweredIndex,
     answeredCount,

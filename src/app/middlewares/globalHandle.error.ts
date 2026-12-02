@@ -11,7 +11,19 @@ export interface IGenericErrorResponse {
   status: string;
   errorCode?: string;
   message: string;
+  errors?: Record<string, string>;
 }
+
+const VALIDATION_SQ_MAP: Record<string, string> = {
+  'please provide a valid email address': 'Ju lutemi vendosni një adresë email të vlefshme',
+  'email address is required': 'Adresa e email-it është e detyrueshme',
+  'email cannot be null': 'Email-i nuk mund të jetë bosh',
+  'email must be text': 'Email-i duhet të jetë tekst',
+  'password is required': 'Fjalëkalimi është i detyrueshëm',
+  'password must be at least 6 characters long': 'Fjalëkalimi duhet të ketë të paktën 6 karaktere',
+  'otp must be exactly 6 digits': 'Kodi OTP duhet të ketë saktësisht 6 shifra',
+  'full name is required': 'Emri i plotë është i detyrueshëm',
+};
 
 const resolveErrorCodeAndLocalization = (
   statusCode: number,
@@ -19,7 +31,22 @@ const resolveErrorCodeAndLocalization = (
   lang?: string
 ): { errorCode: string; localizedMessage: string } => {
   const lower = (message || '').toLowerCase();
-  const isSq = lang === 'albanian' || lang === 'sq';
+  const isSq = lang === 'albanian' || lang === 'sq' || lang === 'al';
+
+  if (lower.includes('validation failed')) {
+    return {
+      errorCode: 'VALIDATION_ERROR',
+      localizedMessage: isSq ? 'Validimi dështoi' : message,
+    };
+  }
+  if (lower.includes('many active quiz sessions')) {
+    return {
+      errorCode: 'SESSION_LIMIT_REACHED',
+      localizedMessage: isSq
+        ? 'Ke arritur numrin maksimal të kuizeve aktive. Ju lutemi përfundo ose fshi një kuiz të papërfunduar.'
+        : message,
+    };
+  }
 
   if (lower.includes("password didn't match") || lower.includes('user not found with this email') || lower.includes('invalid credentials')) {
     return {
@@ -104,10 +131,18 @@ export const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): vo
     };
   }
 
-  const reqLang =
+  const headerLang =
+    (req.headers['x-language'] as string) ||
+    (req.headers['accept-language'] as string) ||
+    '';
+  const reqLang = (
     (req as any).user?.language ||
     (req.query?.lang as string) ||
-    (req.headers['accept-language']?.toLowerCase().startsWith('sq') ? 'sq' : undefined);
+    (req.body?.language as string) ||
+    (headerLang.toLowerCase().startsWith('sq') || headerLang.toLowerCase().startsWith('al')
+      ? 'sq'
+      : undefined)
+  )?.toLowerCase();
 
   const { errorCode, localizedMessage } = resolveErrorCodeAndLocalization(
     customError.statusCode,
@@ -116,6 +151,15 @@ export const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): vo
   );
   customError.errorCode = customError.errorCode || errorCode;
   customError.message = localizedMessage;
+
+  if ((reqLang === 'sq' || reqLang === 'al' || reqLang === 'albanian') && customError.errors) {
+    const localizedErrors: Record<string, string> = {};
+    for (const [k, v] of Object.entries(customError.errors)) {
+      const translated = VALIDATION_SQ_MAP[(v || '').toLowerCase().trim()];
+      localizedErrors[k] = translated || v;
+    }
+    customError.errors = localizedErrors;
+  }
 
   if (process.env.NODE_ENV === 'production') {
     logger.error({
