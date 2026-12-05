@@ -1,4 +1,5 @@
 import { Types } from "mongoose";
+import config from "../../../config";
 import { QUIZ_STATUS } from "../quiz-session/quiz.session.constant";
 import { QuizSession } from "../quiz-session/quiz.session.model";
 import { IUser } from "../user/user.interface";
@@ -366,8 +367,6 @@ const getInProgressSessions = async (user: IUser, query: Record<string, unknown>
         .sort({ lastActivityAt: -1, updatedAt: -1 })
         .lean();
 
-    // Group by testId + elective subject combination to only display the latest attempt
-    const seenCombinations = new Set<string>();
     const uniqueSessions: any[] = [];
 
     for (const s of sessions as any[]) {
@@ -398,26 +397,18 @@ const getInProgressSessions = async (user: IUser, query: Record<string, unknown>
             continue; // Skip expired/completed sessions
         }
 
-        // Generate combination key
-        let comboKey = s._id.toString();
-        if (s.testId?._id) {
-            const sortedSubjects = (s.subjectIds || [])
-                .map((sub: any) => (sub._id ? sub._id.toString() : sub.toString()))
-                .sort()
-                .join("_");
-            const sessMode = s.mode || (isUntimed ? "untimed" : "timed");
-            const sessProg = s.programId || "";
-            comboKey = `${s.testId._id}_${sortedSubjects}_${sessMode}_${sessProg}`;
-        }
-
-        if (seenCombinations.has(comboKey)) {
-            continue; // Keep only latest attempt for this combination
-        }
-        seenCombinations.add(comboKey);
+        // Every unfinished attempt counts toward the session limit, so every one
+        // is listed (nothing hidden), newest activity first.
         uniqueSessions.push({ ...s, remainingSeconds, isUntimed, isExpired });
-
-        if (uniqueSessions.length >= 5) break;
     }
+
+    // Default: list everything up to the configured limit (20).
+    // The app can still ask for fewer with ?limit=5 (e.g. a home-screen preview).
+    const sessionLimit = config.quiz_session_limit || 20;
+    const requestedLimit = Number(query.limit);
+    const listLimit = requestedLimit > 0 ? requestedLimit : sessionLimit;
+    const totalInProgress = uniqueSessions.length;
+    uniqueSessions.splice(listLimit);
 
     const result = uniqueSessions.map((s) => {
         const testDoc = s.testId as any;
@@ -530,7 +521,7 @@ const getInProgressSessions = async (user: IUser, query: Record<string, unknown>
         };
     });
 
-    return { sessions: result };
+    return { sessions: result, total: totalInProgress, limit: sessionLimit };
 };
 
 

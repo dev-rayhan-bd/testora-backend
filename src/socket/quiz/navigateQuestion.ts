@@ -2,6 +2,7 @@ import { Types } from "mongoose";
 import { BadRequestError, NotFoundError } from "../../app/errors/request/apiError";
 import { QuizSession } from "../../app/modules/quiz-session/quiz.session.model";
 import getQuestion from "./getQuestion";
+import { completeIfExpired } from "../../app/modules/quiz-session/quiz.session.utils";
 
 
 const navigateQuestion = async(
@@ -12,9 +13,10 @@ const navigateQuestion = async(
     const session = await QuizSession.findOne({
       _id:  new Types.ObjectId(sessionId),
       user: userId,
-    }).select("status totalQuestions questionIds");
- 
+    }).select("status mode startedAt durationSeconds attempts totalQuestions questionIds");
+
     if (!session)                         throw new NotFoundError("Session not found.");
+    if (await completeIfExpired(session)) throw new BadRequestError("Quiz is not in progress.");
     if (session.status !== "in_progress") throw new BadRequestError("Quiz is not in progress.");
     if (index < 0 || index >= session.totalQuestions) {
       throw new BadRequestError("Invalid question index.");

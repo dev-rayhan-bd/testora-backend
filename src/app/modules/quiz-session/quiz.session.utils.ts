@@ -1,5 +1,6 @@
 import { Types } from "mongoose";
 import { IQuizSession } from "./quiz.session.interface";
+import { QuizSession } from "./quiz.session.model";
 
 export function shuffle<T>(arr: T[]): T[] {
   const a = [...arr];
@@ -16,6 +17,41 @@ export function getRemaining(session: Pick<IQuizSession, "startedAt" | "duration
   return Math.max(0, (expireAt - Date.now()) / 1000);
 }
 
+
+/**
+ * If a TIMED in-progress session has run out of time, complete it right now
+ * (same result the cron would produce) and return true.
+ * Lets every socket action react at once instead of waiting up to a minute for the cron.
+ * The session must have status, mode, startedAt, durationSeconds and attempts loaded.
+ */
+export async function completeIfExpired(
+  session: Pick<IQuizSession, "_id" | "status" | "mode" | "startedAt" | "durationSeconds" | "attempts">
+): Promise<boolean> {
+  if (session.status !== "in_progress") return false;
+  const isUntimed = session.mode === "untimed" || session.durationSeconds >= 86400;
+  if (isUntimed || getRemaining(session) > 0) return false;
+
+  const attemptMap = new Map<string, any>();
+  for (const a of session.attempts || []) {
+    attemptMap.set(a.questionId.toString(), a);
+  }
+  const uniqueAttempts = Array.from(attemptMap.values());
+  const expireAt = new Date(new Date(session.startedAt).getTime() + session.durationSeconds * 1000);
+
+  await QuizSession.updateOne(
+    { _id: session._id, status: "in_progress" },
+    {
+      $set: {
+        status: "completed",
+        completedAt: expireAt,
+        attempts: uniqueAttempts,
+        correctCount: uniqueAttempts.filter((a) => a.isCorrect).length,
+        incorrectCount: uniqueAttempts.filter((a) => !a.isCorrect).length,
+      },
+    }
+  );
+  return true;
+}
 
 export function calcElapsed(lastActiveAt: Date, remaining: number): number {
   const raw = (Date.now() - lastActiveAt.getTime()) / 1000;

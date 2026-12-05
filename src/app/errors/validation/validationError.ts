@@ -17,16 +17,38 @@ export const handleMongooseError = (err: mongoose.Error.ValidationError) => {
   };
 };
 
+/** Minimal info about a Zod issue, kept so the error handler can localize any message. */
+export type TZodIssueInfo = {
+  code: string;
+  origin?: string;
+  format?: string;
+  minimum?: number;
+  maximum?: number;
+  keys?: string[];
+};
+
 export const handleZodError = (err: ZodError) => {
   const errors: Record<string, string> = {};
+  const issueInfo: Record<string, TZodIssueInfo> = {};
 
   err.issues.forEach((issue) => {
+    const raw = issue as any;
+    const info: TZodIssueInfo = {
+      code: issue.code,
+      origin: raw.origin ?? raw.type,
+      format: raw.format ?? raw.validation,
+      minimum: raw.minimum !== undefined ? Number(raw.minimum) : undefined,
+      maximum: raw.maximum !== undefined ? Number(raw.maximum) : undefined,
+      keys: raw.keys,
+    };
     if (issue.code === 'unrecognized_keys') {
-      const keyList = issue.keys.join(', ');
+      const keyList = raw.keys.join(', ');
       errors['unknownFields'] = `These fields are not allowed: ${keyList}`;
+      issueInfo['unknownFields'] = info;
     } else {
       const path = issue.path.join('.');
       errors[path] = issue.message;
+      issueInfo[path] = info;
     }
   });
 
@@ -36,6 +58,7 @@ export const handleZodError = (err: ZodError) => {
     success: false,
     status: 'failed',
     errors,
+    zodIssues: issueInfo,
   };
 };
 

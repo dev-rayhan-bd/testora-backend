@@ -1,6 +1,7 @@
 import { Types } from "mongoose";
 import { BadRequestError, NotFoundError } from "../../app/errors/request/apiError";
 import { QuizSession } from "../../app/modules/quiz-session/quiz.session.model";
+import { completeIfExpired } from "../../app/modules/quiz-session/quiz.session.utils";
 
 
 const toggleMarkQuestion = async(
@@ -11,9 +12,10 @@ const toggleMarkQuestion = async(
     const session = await QuizSession.findOne({
       _id:  new Types.ObjectId(sessionId),
       user: userId,
-    }).select("status markedQuestionIds");
- 
+    }).select("status mode startedAt durationSeconds attempts markedQuestionIds");
+
     if (!session)                         throw new NotFoundError("Session not found.");
+    if (await completeIfExpired(session)) throw new BadRequestError("Quiz is not in progress.");
     if (session.status !== "in_progress") throw new BadRequestError("Quiz is not in progress.");
  
     const qObjectId = new Types.ObjectId(questionId);

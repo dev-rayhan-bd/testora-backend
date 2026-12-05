@@ -3,7 +3,7 @@ import { ErrorRequestHandler } from 'express';
 import { ZodError } from 'zod';
 import logger from '../../config/logger';
 import { CustomError } from '../errors/request/customError';
-import { handleCastError, handleDuplicateError, handleMongooseError, handleZodError } from '../errors/validation/validationError';
+import { handleCastError, handleDuplicateError, handleMongooseError, handleZodError, TZodIssueInfo } from '../errors/validation/validationError';
 
 export interface IGenericErrorResponse {
   statusCode: number;
@@ -61,6 +61,63 @@ const translateValidationMessageToSq = (raw: string): string => {
     return 'Kjo fushë është e detyrueshme';
   }
   return raw;
+};
+
+/**
+ * Albanian fallback built from the Zod issue type, used when a message has no
+ * entry in the map above. Every Zod error is therefore returned in Albanian,
+ * even for custom English messages written in the schemas.
+ */
+const translateZodIssueToSq = (raw: string, issue: TZodIssueInfo): string => {
+  const lower = (raw || '').toLowerCase();
+  const origin = issue.origin;
+  switch (issue.code) {
+    case 'invalid_type':
+      return lower.includes('received undefined') || lower.includes('required')
+        ? 'Kjo fushë është e detyrueshme'
+        : 'Tipi i të dhënave është i pavlefshëm';
+    case 'too_small':
+      if (origin === 'string' && issue.minimum !== undefined)
+        return `Duhet të ketë të paktën ${issue.minimum} karaktere`;
+      if (origin === 'array' && issue.minimum !== undefined)
+        return `Zgjidhni të paktën ${issue.minimum}`;
+      if (issue.minimum !== undefined) return `Vlera duhet të jetë të paktën ${issue.minimum}`;
+      return 'Vlera është shumë e vogël';
+    case 'too_big':
+      if (origin === 'string' && issue.maximum !== undefined)
+        return `Duhet të ketë më së shumti ${issue.maximum} karaktere`;
+      if (origin === 'array' && issue.maximum !== undefined)
+        return `Zgjidhni më së shumti ${issue.maximum}`;
+      if (issue.maximum !== undefined) return `Vlera duhet të jetë më së shumti ${issue.maximum}`;
+      return 'Vlera është shumë e madhe';
+    case 'invalid_format':
+    case 'invalid_string':
+      return issue.format === 'email' ? 'Email i pavlefshëm' : 'Formati është i pavlefshëm';
+    case 'invalid_value':
+    case 'invalid_enum_value':
+    case 'invalid_literal':
+      return 'Vlerë e pavlefshme e zgjedhur';
+    case 'unrecognized_keys':
+      return `Këto fusha nuk lejohen: ${(issue.keys || []).join(', ')}`;
+    default:
+      return 'Të dhënat e dhëna janë të pavlefshme';
+  }
+};
+
+const TOP_LEVEL_SQ: Record<string, string> = {
+  'mongoose validation error': 'Validimi dështoi',
+  'invalid mongodb objectid': 'ID e pavlefshme',
+  'duplicate key error': 'Kjo vlerë ekziston tashmë',
+};
+
+/** Normalizes any language hint ("sq", "sq-AL", "al", "albanian", "en-US", "english") to "sq" | "en". */
+const normalizeLang = (value?: unknown): 'sq' | 'en' | undefined => {
+  if (typeof value !== 'string') return undefined;
+  const l = value.toLowerCase().trim();
+  if (!l) return undefined;
+  if (l.startsWith('sq') || l.startsWith('al')) return 'sq';
+  if (l.startsWith('en')) return 'en';
+  return undefined;
 };
 
 const resolveErrorCodeAndLocalization = (
@@ -171,18 +228,17 @@ export const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): vo
     };
   }
 
-  const headerLang =
-    (req.headers['x-language'] as string) ||
-    (req.headers['accept-language'] as string) ||
-    '';
-  const reqLang = (
-    (req as any).user?.language ||
-    (req.query?.lang as string) ||
-    (req.body?.language as string) ||
-    (headerLang.toLowerCase().startsWith('sq') || headerLang.toLowerCase().startsWith('al')
-      ? 'sq'
-      : undefined)
-  )?.toLowerCase();
+  // Language the app asked for on this request wins (it sends Accept-Language: sq|en
+  // on every call, also before login); the saved profile language is the fallback.
+  const reqLang =
+    normalizeLang(req.headers['x-language']) ??
+    normalizeLang(req.query?.lang) ??
+    normalizeLang(req.headers['accept-language']) ??
+    normalizeLang(req.body?.language) ??
+    normalizeLang((req as any).user?.language);
+
+  const zodIssues = customError.zodIssues as Record<string, TZodIssueInfo> | undefined;
+  delete customError.zodIssues; // internal only, never sent to the client
 
   const { errorCode, localizedMessage } = resolveErrorCodeAndLocalization(
     customError.statusCode,
@@ -190,12 +246,18 @@ export const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): vo
     reqLang
   );
   customError.errorCode = customError.errorCode || errorCode;
-  customError.message = localizedMessage;
+  customError.message =
+    reqLang === 'sq' && TOP_LEVEL_SQ[(customError.message || '').toLowerCase()]
+      ? TOP_LEVEL_SQ[customError.message.toLowerCase()]
+      : localizedMessage;
 
-  if ((reqLang === 'sq' || reqLang === 'al' || reqLang === 'albanian') && customError.errors) {
+  if (reqLang === 'sq' && customError.errors) {
     const localizedErrors: Record<string, string> = {};
     for (const [k, v] of Object.entries(customError.errors)) {
-      localizedErrors[k] = translateValidationMessageToSq(v || '');
+      const mapped = translateValidationMessageToSq(v || '');
+      const issue = zodIssues?.[k];
+      // Not in the map (still the original English) → translate by Zod issue type
+      localizedErrors[k] = mapped === v && issue ? translateZodIssueToSq(v || '', issue) : mapped;
     }
     customError.errors = localizedErrors;
   }

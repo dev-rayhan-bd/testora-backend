@@ -2,7 +2,9 @@
 import { Types } from "mongoose";
 import config from "../../../config";
 import { TExamTypes, EXAM_TYPES } from "../../../interfaces";
-import { BadRequestError, ForbiddenError, NotFoundError } from "../../errors/request/apiError";
+import { BadRequestError, ForbiddenError, NotFoundError, TooManyRequestsError } from "../../errors/request/apiError";
+import withTransaction from "../../../helpers/withTransaction";
+import { QuizCreationLock } from "./quizCreationLock.model";
 import { getUserEntitlements, isUserEntitledToTest } from "../../../helpers/entitlements";
 import Question from "../question/question.model";
 import Subscription from "../subscription/subscription.model";
@@ -255,19 +257,112 @@ const getMandatorySubjects = async (user: IUser, testId: string) => {
   };
 };
 
-// In-memory lock to prevent duplicate quiz creation from rapid double-taps or concurrent retries
+// ── Duplicate-creation guard ──
+// Layer 1 (same process): share the in-flight promise.
+// Layer 2 (all processes): a unique lock document in MongoDB.
 const inFlightQuizCreations = new Map<string, Promise<any>>();
+
+const LOCK_HOLD_MS = 30_000; // max time one creation may hold the lock
+const RESULT_REUSE_MS = 5_000; // a retry within this window gets the same session
+const LOCK_WAIT_MS = 15_000; // max time a duplicate request waits
+const LOCK_POLL_MS = 150;
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const withDbCreationLock = async <T>(lockKey: string, fn: () => Promise<T>): Promise<T> => {
+  const waitUntil = Date.now() + LOCK_WAIT_MS;
+
+  while (Date.now() < waitUntil) {
+    let acquired = false;
+    try {
+      await QuizCreationLock.create({
+        key: lockKey,
+        result: null,
+        expiresAt: new Date(Date.now() + LOCK_HOLD_MS),
+      });
+      acquired = true;
+    } catch (err: any) {
+      if (err?.code !== 11000) throw err;
+    }
+
+    if (acquired) {
+      try {
+        const result = await fn();
+        await QuizCreationLock.updateOne(
+          { key: lockKey },
+          { $set: { result, expiresAt: new Date(Date.now() + RESULT_REUSE_MS) } }
+        );
+        return result;
+      } catch (err) {
+        await QuizCreationLock.deleteOne({ key: lockKey }).catch(() => undefined);
+        throw err;
+      }
+    }
+
+    // Someone else holds the lock: reuse their result, or wait for it.
+    const lock = await QuizCreationLock.findOne({ key: lockKey }).lean();
+    if (!lock) continue; // released (creation failed) → try to acquire again
+    if (lock.expiresAt.getTime() < Date.now()) {
+      // Stale lock (crashed process or expired result) → remove and retry
+      await QuizCreationLock.deleteOne({ key: lockKey, expiresAt: lock.expiresAt });
+      continue;
+    }
+    if (lock.result) return lock.result as T;
+    await sleep(LOCK_POLL_MS);
+  }
+
+  throw new TooManyRequestsError("Quiz creation is already in progress. Please try again.");
+};
 
 const withCreationLock = async <T>(lockKey: string, fn: () => Promise<T>): Promise<T> => {
   const existing = inFlightQuizCreations.get(lockKey);
   if (existing) {
     return existing as Promise<T>;
   }
-  const promise = fn().finally(() => {
+  const promise = withDbCreationLock(lockKey, fn).finally(() => {
     inFlightQuizCreations.delete(lockKey);
   });
   inFlightQuizCreations.set(lockKey, promise);
   return promise;
+};
+
+// ── Create a new session and delete the replaced one(s) in one transaction ──
+// If creation fails, the old session survives; if the delete fails, the new
+// session is rolled back, so there are never two sessions left behind.
+const createSessionAndReplace = async (
+  userId: Types.ObjectId,
+  idsToDelete: Types.ObjectId[],
+  doc: Record<string, unknown>
+) => {
+  if (idsToDelete.length === 0) {
+    return QuizSession.create(doc);
+  }
+
+  try {
+    return await withTransaction(async (txn) => {
+      const [created] = await QuizSession.create([doc], { session: txn });
+      await QuizSession.deleteMany(
+        { _id: { $in: idsToDelete }, user: userId },
+        { session: txn }
+      );
+      return created;
+    });
+  } catch (err: any) {
+    // Standalone MongoDB (e.g. local dev) has no transactions: fall back to
+    // create-then-delete, and roll back the new session if the delete fails.
+    const noTxnSupport =
+      err?.code === 20 || /Transaction numbers are only allowed/i.test(err?.message || "");
+    if (!noTxnSupport) throw err;
+
+    const created = await QuizSession.create(doc);
+    try {
+      await QuizSession.deleteMany({ _id: { $in: idsToDelete }, user: userId });
+    } catch (deleteErr) {
+      await QuizSession.deleteOne({ _id: created._id }).catch(() => undefined);
+      throw deleteErr;
+    }
+    return created;
+  }
 };
 
 const resolveProgramId = (
@@ -312,7 +407,18 @@ const buildContextLimitFilter = (
 
 // start full simulation quiz
 const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFullSimulationPayload) => {
-  const lockKey = `sim:${user._id}:${testId}:${payload.mode || "timed"}:${payload.isTimed ?? ""}:${payload.programId || user.activeProgram || ""}:${(payload.subjects || []).join(",")}`;
+  const lockKey = [
+    "sim",
+    user._id,
+    testId,
+    payload.mode || "timed",
+    payload.isTimed ?? "",
+    payload.programId || user.activeProgram || "",
+    [...(payload.subjects || [])].sort().join(","),
+    [...(payload.departments || [])].sort().join(","),
+    Boolean(payload.restart || payload.forceNew),
+    payload.replaceSessionId || "",
+  ].join(":");
   return withCreationLock(lockKey, () => startFullSimulationQuizImpl(user, testId, payload));
 };
 
@@ -540,13 +646,19 @@ const startFullSimulationQuizImpl = async (user: IUser, testId: string, payload:
     })
   );
 
-  const session = await QuizSession.create({
+  const idsToDelete = [sessionToReplaceId, explicitReplaceId].filter(
+    (id): id is Types.ObjectId => Boolean(id)
+  );
+
+  // Create the new attempt and delete the replaced one(s) atomically:
+  // if either step fails, nothing changes and the old session survives.
+  const session = await createSessionAndReplace(user._id, idsToDelete, {
     user: user._id,
     testId: test._id,
     title: sessionTitle,
     mode: targetMode,
     year: (test as any).year || null,
-    examType: user.plan as TExamTypes,
+    examType: ((test as any).examType || user.plan) as TExamTypes,
     subjectIds: requestedSubjectIds,
     ...(requestedDeptIds.length > 0 && { departmentIds: requestedDeptIds }),
     ...(activeProgramId && { programId: activeProgramId }),
@@ -563,13 +675,6 @@ const startFullSimulationQuizImpl = async (user: IUser, testId: string, payload:
     startedAt,
     lastActivityAt: startedAt,
   });
-
-  const idsToDelete = [sessionToReplaceId, explicitReplaceId].filter(
-    (id): id is Types.ObjectId => Boolean(id)
-  );
-  if (idsToDelete.length > 0) {
-    await QuizSession.deleteMany({ _id: { $in: idsToDelete }, user: user._id });
-  }
 
   return {
     sessionId: (session as any)._id,
@@ -588,7 +693,21 @@ const startFullSimulationQuizImpl = async (user: IUser, testId: string, payload:
 
 // start quiz session
 const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
-  const lockKey = `practice:${user._id}:${user.plan}:${payload.programId || user.activeProgram || ""}:${payload.subjectIds.join(",")}:${payload.questionCount}:${payload.mode || "untimed"}`;
+  const lockKey = [
+    "practice",
+    user._id,
+    user.plan,
+    payload.programId || user.activeProgram || "",
+    [...payload.subjectIds].sort().join(","),
+    payload.questionCount,
+    payload.mode || "untimed",
+    payload.isTimed ?? "",
+    payload.durationMinutes ?? "",
+    payload.year ?? "",
+    payload.facultyId || "",
+    [...(payload.departmentIds || [])].sort().join(","),
+    payload.replaceSessionId || "",
+  ].join(":");
   return withCreationLock(lockKey, () => startQuizImpl(user, payload));
 };
 
@@ -795,16 +914,13 @@ const startQuizImpl = async (user: IUser, payload: TQuizSessionPayload) => {
 
   const questionIds = allQuestions.map((q) => q._id);
   const totalQuestions = questionIds.length;
-  // Practice defaults to untimed unless explicitly requested as timed
-  const isUntimed = payload.isTimed === true ? false : (payload.mode === "timed" ? false : true);
-  let durationSeconds: number;
-  if (isUntimed) {
-    durationSeconds = 86400;
-  } else if (payload.durationMinutes && Number(payload.durationMinutes) > 0) {
-    durationSeconds = Number(payload.durationMinutes) * 60;
-  } else {
-    durationSeconds = totalQuestions * 60; // 1 min per question default (e.g. 10 questions = 600s / 10m)
-  }
+  // Practice defaults to untimed unless explicitly requested as timed.
+  // No automatic per-question fallback: Timed requires an explicit duration,
+  // otherwise the session is Untimed (same rule as Tests).
+  const hasRequestedDuration = Boolean(payload.durationMinutes && Number(payload.durationMinutes) > 0);
+  const wantsTimed = payload.isTimed === true || payload.mode === "timed";
+  const isUntimed = !(wantsTimed && hasRequestedDuration);
+  const durationSeconds = isUntimed ? 86400 : Number(payload.durationMinutes) * 60;
   const startedAt = new Date();
 
   const subjects = await Subject.find({ _id: { $in: subjectIds } }).select("name nameInAlbanian nameInEnglish");
@@ -850,7 +966,7 @@ const startQuizImpl = async (user: IUser, payload: TQuizSessionPayload) => {
     })
   );
 
-  const session = await QuizSession.create({
+  const session = await createSessionAndReplace(user._id, explicitReplaceId ? [explicitReplaceId] : [], {
     user: user._id,
     title: subjectTitle || "Subject Practice",
     mode: isUntimed ? "untimed" : "timed",
@@ -873,10 +989,6 @@ const startQuizImpl = async (user: IUser, payload: TQuizSessionPayload) => {
     startedAt,
     lastActivityAt: startedAt,
   });
-
-  if (explicitReplaceId) {
-    await QuizSession.deleteOne({ _id: explicitReplaceId, user: user._id });
-  }
 
   return {
     sessionId: (session as any)._id,

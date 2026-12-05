@@ -2,6 +2,7 @@ import { Types } from "mongoose";
 import { BadRequestError, NotFoundError } from "../../app/errors/request/apiError";
 import Question from "../../app/modules/question/question.model";
 import { QuizSession } from "../../app/modules/quiz-session/quiz.session.model";
+import { completeIfExpired } from "../../app/modules/quiz-session/quiz.session.utils";
 
 
 
@@ -9,9 +10,11 @@ const getQuestion = async (sessionId: string, userId: Types.ObjectId, index: num
   const session = await QuizSession.findOne({
     _id: new Types.ObjectId(sessionId),
     user: userId,
-  }).select("status questionIds totalQuestions attempts markedQuestionIds passageQuestionMap currentIndex");
+  }).select("status mode startedAt durationSeconds questionIds totalQuestions attempts markedQuestionIds passageQuestionMap currentIndex");
 
   if (!session) throw new NotFoundError("Session not found.");
+  // Time ran out but the cron hasn't run yet → complete it now, never serve another question
+  if (await completeIfExpired(session)) throw new BadRequestError("Quiz is not in progress.");
   if (session.status !== "in_progress") throw new BadRequestError("Quiz is not in progress.");
   if (index >= session.totalQuestions) throw new BadRequestError("No more questions.");
 
