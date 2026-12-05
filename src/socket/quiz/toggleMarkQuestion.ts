@@ -30,13 +30,13 @@ const toggleMarkQuestion = async(
       // unmark — pull
       await QuizSession.updateOne(
         { _id: session._id },
-        { $pull: { markedQuestionIds: qObjectId } }
+        { $pull: { markedQuestionIds: qObjectId }, $set: { lastActivityAt: new Date() } }
       );
     } else {
       // mark — push
       await QuizSession.updateOne(
         { _id: session._id },
-        { $addToSet: { markedQuestionIds: qObjectId } }
+        { $addToSet: { markedQuestionIds: qObjectId }, $set: { lastActivityAt: new Date() } }
       );
     }
  

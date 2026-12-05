@@ -22,6 +22,7 @@ export interface IQuizSession {
   subjectIds: Types.ObjectId[];
   faculty?: Types.ObjectId;
   departmentIds?: Types.ObjectId[];
+  programId?: string | null;
   questionIds: Types.ObjectId[];
   totalQuestions: number;
   attempts: IQuestionAttempt[];
@@ -46,6 +47,7 @@ export interface IQuizSession {
   reviewSeenAt?: Date;
 
   startedAt: Date;
+  lastActivityAt?: Date;
   completedAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;

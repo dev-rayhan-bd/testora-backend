@@ -1,5 +1,6 @@
 
 import { Types } from "mongoose";
+import config from "../../../config";
 import { TExamTypes, EXAM_TYPES } from "../../../interfaces";
 import { BadRequestError, ForbiddenError, NotFoundError } from "../../errors/request/apiError";
 import { getUserEntitlements, isUserEntitledToTest } from "../../../helpers/entitlements";
@@ -254,8 +255,68 @@ const getMandatorySubjects = async (user: IUser, testId: string) => {
   };
 };
 
+// In-memory lock to prevent duplicate quiz creation from rapid double-taps or concurrent retries
+const inFlightQuizCreations = new Map<string, Promise<any>>();
+
+const withCreationLock = async <T>(lockKey: string, fn: () => Promise<T>): Promise<T> => {
+  const existing = inFlightQuizCreations.get(lockKey);
+  if (existing) {
+    return existing as Promise<T>;
+  }
+  const promise = fn().finally(() => {
+    inFlightQuizCreations.delete(lockKey);
+  });
+  inFlightQuizCreations.set(lockKey, promise);
+  return promise;
+};
+
+const resolveProgramId = (
+  user: IUser,
+  examType: string,
+  payload?: { programId?: string; departments?: string[]; departmentIds?: string[] }
+): string | null => {
+  if (examType !== EXAM_TYPES.ENTRANCE_EXAM && examType !== "provime") {
+    return null;
+  }
+  const raw =
+    payload?.programId ||
+    payload?.departments?.[0] ||
+    payload?.departmentIds?.[0] ||
+    user.activeProgram ||
+    null;
+  return raw ? String(raw) : null;
+};
+
+const buildContextLimitFilter = (
+  userId: Types.ObjectId,
+  examType: string,
+  programId: string | null
+) => {
+  const filter: Record<string, any> = {
+    user: userId,
+    status: QUIZ_STATUS.IN_PROGRESS,
+    examType,
+  };
+  if (
+    (examType === EXAM_TYPES.ENTRANCE_EXAM || examType === "provime") &&
+    programId
+  ) {
+    const orClauses: any[] = [{ programId }];
+    if (Types.ObjectId.isValid(programId)) {
+      orClauses.push({ departmentIds: new Types.ObjectId(programId) });
+    }
+    filter.$or = orClauses;
+  }
+  return filter;
+};
+
 // start full simulation quiz
 const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFullSimulationPayload) => {
+  const lockKey = `sim:${user._id}:${testId}:${payload.mode || "timed"}:${payload.isTimed ?? ""}:${payload.programId || user.activeProgram || ""}:${(payload.subjects || []).join(",")}`;
+  return withCreationLock(lockKey, () => startFullSimulationQuizImpl(user, testId, payload));
+};
+
+const startFullSimulationQuizImpl = async (user: IUser, testId: string, payload: TFullSimulationPayload) => {
   // ── Test khuje validate koro ──
   const test = await Test.findOne({
     _id: new Types.ObjectId(testId),
@@ -304,6 +365,7 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     payload.mode === "untimed" || payload.isTimed === false || !hasConfiguredDuration;
   const targetMode: "timed" | "untimed" = isUntimed ? "untimed" : "timed";
   const requestedDeptIds = (payload.departments || []).map((id) => new Types.ObjectId(id));
+  const activeProgramId = resolveProgramId(user, (test as any).examType || (user.plan as string), payload);
   const isRestart = Boolean(payload.restart || (payload as any).forceNew);
 
   // ── Check if an unfinished session already exists for this exact test, subject, program & mode ──
@@ -319,9 +381,27 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
   if (requestedDeptIds.length > 0) {
     comboFilter.departmentIds = { $all: requestedDeptIds, $size: requestedDeptIds.length };
   }
+  if (activeProgramId) {
+    comboFilter.programId = activeProgramId;
+  }
 
   const existingSameCombo = await QuizSession.findOne(comboFilter).sort({ updatedAt: -1 });
   let sessionToReplaceId: Types.ObjectId | null = null;
+  let explicitReplaceId: Types.ObjectId | null = null;
+
+  if (payload.replaceSessionId) {
+    if (!Types.ObjectId.isValid(payload.replaceSessionId)) {
+      throw new BadRequestError("Invalid replaceSessionId.");
+    }
+    const replaceDoc = await QuizSession.findOne({
+      _id: new Types.ObjectId(payload.replaceSessionId),
+      user: user._id,
+    }).select("_id");
+    if (!replaceDoc) {
+      throw new NotFoundError("Session to replace not found.");
+    }
+    explicitReplaceId = replaceDoc._id as Types.ObjectId;
+  }
 
   if (existingSameCombo) {
     const now = new Date();
@@ -345,7 +425,11 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
         }
       );
     } else if (!isRestart) {
-      // Resume existing unfinished attempt
+      // Resume existing unfinished attempt (update lastActivityAt on resume)
+      await QuizSession.updateOne(
+        { _id: existingSameCombo._id },
+        { $set: { lastActivityAt: new Date() } }
+      );
       return {
         sessionId: existingSameCombo._id,
         title: existingSameCombo.title || sessionTitle,
@@ -364,14 +448,19 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     }
   }
 
-  if (!sessionToReplaceId) {
-    const activeCount = await QuizSession.countDocuments({
-      user: user._id,
-      status: QUIZ_STATUS.IN_PROGRESS,
-    });
-    if (activeCount >= 5) {
+  const sessionLimit = config.quiz_session_limit || 20;
+  if (!sessionToReplaceId && !explicitReplaceId) {
+    const contextFilter = buildContextLimitFilter(
+      user._id,
+      (test as any).examType || (user.plan as string),
+      activeProgramId
+    );
+    const activeCount = await QuizSession.countDocuments(contextFilter);
+    if (activeCount >= sessionLimit) {
       throw new BadRequestError(
-        "You already have many active quiz sessions. Please complete or wait for them to expire."
+        "You already have many active quiz sessions. Please complete or replace one.",
+        undefined,
+        { limit: sessionLimit }
       );
     }
   }
@@ -460,6 +549,7 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     examType: user.plan as TExamTypes,
     subjectIds: requestedSubjectIds,
     ...(requestedDeptIds.length > 0 && { departmentIds: requestedDeptIds }),
+    ...(activeProgramId && { programId: activeProgramId }),
     questionIds,
     totalQuestions,
     durationSeconds,
@@ -471,10 +561,14 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
     passageQuestionMap,
     status: QUIZ_STATUS.IN_PROGRESS,
     startedAt,
+    lastActivityAt: startedAt,
   });
 
-  if (sessionToReplaceId) {
-    await QuizSession.deleteOne({ _id: sessionToReplaceId, user: user._id });
+  const idsToDelete = [sessionToReplaceId, explicitReplaceId].filter(
+    (id): id is Types.ObjectId => Boolean(id)
+  );
+  if (idsToDelete.length > 0) {
+    await QuizSession.deleteMany({ _id: { $in: idsToDelete }, user: user._id });
   }
 
   return {
@@ -494,46 +588,80 @@ const startFullSimulationQuiz = async (user: IUser, testId: string, payload: TFu
 
 // start quiz session
 const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
+  const lockKey = `practice:${user._id}:${user.plan}:${payload.programId || user.activeProgram || ""}:${payload.subjectIds.join(",")}:${payload.questionCount}:${payload.mode || "untimed"}`;
+  return withCreationLock(lockKey, () => startQuizImpl(user, payload));
+};
+
+const startQuizImpl = async (user: IUser, payload: TQuizSessionPayload) => {
   const {
     subjectIds, facultyId,
-    departmentIds, questionCount, year,
+    departmentIds, questionCount, year, replaceSessionId,
   } = payload;
 
-  // একটাই in_progress session থাকতে পারবে
-  const existing = await QuizSession.find({
-    user: user._id,
-    status: QUIZ_STATUS.IN_PROGRESS,
-  });
+  const activeProgramId = resolveProgramId(user, user.plan as string, payload);
+  let explicitReplaceId: Types.ObjectId | null = null;
+  if (replaceSessionId) {
+    if (!Types.ObjectId.isValid(replaceSessionId)) {
+      throw new BadRequestError("Invalid replaceSessionId.");
+    }
+    const replaceDoc = await QuizSession.findOne({
+      _id: new Types.ObjectId(replaceSessionId),
+      user: user._id,
+    }).select("_id");
+    if (!replaceDoc) {
+      throw new NotFoundError("Session to replace not found.");
+    }
+    explicitReplaceId = replaceDoc._id as Types.ObjectId;
+  }
 
-  if (existing.length > 3) {
-    throw new BadRequestError(
-      "You already have many active quiz sessions. Please complete or wait for them to expire."
+  const sessionLimit = config.quiz_session_limit || 20;
+  if (!explicitReplaceId) {
+    const contextFilter = buildContextLimitFilter(
+      user._id,
+      user.plan as string,
+      activeProgramId
     );
+    const activeCount = await QuizSession.countDocuments(contextFilter);
+    if (activeCount >= sessionLimit) {
+      throw new BadRequestError(
+        "You already have many active quiz sessions. Please complete or replace one.",
+        undefined,
+        { limit: sessionLimit }
+      );
+    }
   }
 
   // ── 5-Tier Entitlement Guard ──
   const entitlements = await getUserEntitlements(user);
+  const effectiveDeptIds =
+    departmentIds && departmentIds.length > 0
+      ? departmentIds
+      : activeProgramId && Types.ObjectId.isValid(activeProgramId)
+        ? [activeProgramId]
+        : [];
 
-  // If provime, verify user is entitled to this faculty
-  if (user.plan === EXAM_TYPES.ENTRANCE_EXAM || user.plan === "provime" || facultyId) {
+  // If provime, verify user is entitled to this program / faculty
+  if (user.plan === EXAM_TYPES.ENTRANCE_EXAM || user.plan === "provime" || facultyId || effectiveDeptIds.length > 0) {
     const targetFaculty = facultyId || user.faculty;
-    if (targetFaculty) {
-      const isEntitledFaculty = isUserEntitledToTest(entitlements, {
+    if (targetFaculty || effectiveDeptIds.length > 0) {
+      const isEntitledTarget = isUserEntitledToTest(entitlements, {
         access: "premium",
         examType: EXAM_TYPES.ENTRANCE_EXAM,
         faculty: targetFaculty,
+        departments: effectiveDeptIds,
       });
-      if (entitlements.hasActiveSubscription && !isEntitledFaculty) {
+      if (entitlements.hasActiveSubscription && !isEntitledTarget) {
         throw new ForbiddenError("Upgrade your plan to access this content.");
       }
     }
   }
 
-  // If year is specified and user has no active entitlement for this plan
+  // Check if user has premium access for the selected plan + program
   const isPremium = isUserEntitledToTest(entitlements, {
     access: "premium",
     examType: user.plan as string,
     faculty: facultyId || user.faculty,
+    departments: effectiveDeptIds,
   });
 
   if (year && !isPremium) {
@@ -581,21 +709,23 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
     };
   }
 
-  // Enforce Free/Premium based on Test access (a question in a Premium-only test is NOT free)
+  // Enforce Free/Premium based on Test & Program access (questions from tests the student doesn't have access to are excluded)
   const accessFilter: Record<string, unknown> = { ...baseFilter };
-  if (!isPremium) {
-    const freeTests = await Test.find({
-      examType: user.plan as TExamTypes,
-      access: "free",
-      status: "published",
-      isActive: true,
-    })
-      .select("_id")
-      .lean();
-    const freeTestIds = (freeTests as any[]).map((t) => t._id);
+  const publishedTests = await Test.find({
+    examType: user.plan as TExamTypes,
+    status: "published",
+    isActive: true,
+  })
+    .select("_id access examType faculty departments")
+    .lean();
 
+  const accessibleTestIds = (publishedTests as any[])
+    .filter((t) => isUserEntitledToTest(entitlements, t))
+    .map((t) => t._id);
+
+  if (!isPremium || accessibleTestIds.length < publishedTests.length) {
     accessFilter.$or = [
-      { testIds: { $in: freeTestIds } },
+      { testIds: { $in: accessibleTestIds } },
       { testIds: { $size: 0 }, access: "free" },
     ];
   }
@@ -727,7 +857,8 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
     examType: user.plan as TExamTypes,
     subjectIds: subjectIds.map((id: string) => new Types.ObjectId(id)),
     ...(facultyId && { faculty: new Types.ObjectId(facultyId) }),
-    ...(departmentIds?.length && { departmentIds: departmentIds.map((id: string) => new Types.ObjectId(id)) }),
+    ...(effectiveDeptIds.length > 0 && { departmentIds: effectiveDeptIds.map((id: string) => new Types.ObjectId(id)) }),
+    ...(activeProgramId && { programId: activeProgramId }),
     ...(year && { year: Number(year) }),
     questionIds,
     totalQuestions,
@@ -740,7 +871,12 @@ const startQuiz = async (user: IUser, payload: TQuizSessionPayload) => {
     passageQuestionMap,
     status: QUIZ_STATUS.IN_PROGRESS,
     startedAt,
+    lastActivityAt: startedAt,
   });
+
+  if (explicitReplaceId) {
+    await QuizSession.deleteOne({ _id: explicitReplaceId, user: user._id });
+  }
 
   return {
     sessionId: (session as any)._id,
@@ -1027,11 +1163,52 @@ const getQuizMap = async (sessionId: string, userId: Types.ObjectId) => {
     _id: new Types.ObjectId(sessionId),
     user: userId,
   })
-    .select("status questionIds attempts markedQuestionIds currentIndex totalQuestions questionSubjectMap")
+    .select("status mode durationSeconds startedAt questionIds attempts markedQuestionIds currentIndex totalQuestions questionSubjectMap")
     .populate("questionSubjectMap.subjectId", "name nameInEnglish nameInAlbanian slug");
 
   if (!session) throw new NotFoundError("Session not found.");
-  if (session.status !== "in_progress") throw new BadRequestError("Quiz is not in progress.");
+
+  const isUntimed = session.mode === "untimed" || session.durationSeconds >= 86400;
+  if (session.status === QUIZ_STATUS.IN_PROGRESS && !isUntimed && getRemaining(session) <= 0) {
+    const expireAt = new Date(new Date(session.startedAt).getTime() + session.durationSeconds * 1000);
+    const stats = computeAttemptStats(session.attempts, session.totalQuestions);
+    await QuizSession.updateOne(
+      { _id: session._id, status: QUIZ_STATUS.IN_PROGRESS },
+      {
+        $set: {
+          status: QUIZ_STATUS.COMPLETED,
+          completedAt: expireAt,
+          attempts: stats.uniqueAttempts,
+          correctCount: stats.correctCount,
+          incorrectCount: stats.incorrectCount,
+        },
+      }
+    );
+    return {
+      sessionId: session._id,
+      status: QUIZ_STATUS.COMPLETED,
+      isCompleted: true,
+      totalQuestions: session.totalQuestions,
+      answeredCount: stats.answeredCount,
+      markedCount: session.markedQuestionIds.length,
+      unansweredCount: stats.skippedCount,
+      questions: [],
+    };
+  }
+
+  if (session.status !== QUIZ_STATUS.IN_PROGRESS) {
+    const stats = computeAttemptStats(session.attempts, session.totalQuestions);
+    return {
+      sessionId: session._id,
+      status: QUIZ_STATUS.COMPLETED,
+      isCompleted: true,
+      totalQuestions: session.totalQuestions,
+      answeredCount: stats.answeredCount,
+      markedCount: session.markedQuestionIds.length,
+      unansweredCount: stats.skippedCount,
+      questions: [],
+    };
+  }
 
   const { attemptMap: answeredMap, answeredCount, skippedCount: unansweredCount } =
     computeAttemptStats(session.attempts, session.totalQuestions);
@@ -1095,10 +1272,49 @@ const getQuizSummary = async (
   const session = await QuizSession.findOne({
     _id: new Types.ObjectId(sessionId),
     user: userId,
-  }).select("status totalQuestions attempts markedQuestionIds");
+  }).select("status mode durationSeconds startedAt totalQuestions attempts markedQuestionIds");
 
   if (!session) throw new NotFoundError("Session not found.");
-  if (session.status !== "in_progress") throw new BadRequestError("Quiz is not in progress.");
+
+  const isUntimed = session.mode === "untimed" || session.durationSeconds >= 86400;
+  if (session.status === QUIZ_STATUS.IN_PROGRESS && !isUntimed && getRemaining(session) <= 0) {
+    const expireAt = new Date(new Date(session.startedAt).getTime() + session.durationSeconds * 1000);
+    const stats = computeAttemptStats(session.attempts, session.totalQuestions);
+    await QuizSession.updateOne(
+      { _id: session._id, status: QUIZ_STATUS.IN_PROGRESS },
+      {
+        $set: {
+          status: QUIZ_STATUS.COMPLETED,
+          completedAt: expireAt,
+          attempts: stats.uniqueAttempts,
+          correctCount: stats.correctCount,
+          incorrectCount: stats.incorrectCount,
+        },
+      }
+    );
+    return {
+      sessionId: session._id,
+      status: QUIZ_STATUS.COMPLETED,
+      isCompleted: true,
+      totalQuestions: session.totalQuestions,
+      answeredCount: stats.answeredCount,
+      unansweredCount: stats.skippedCount,
+      markedCount: session.markedQuestionIds.length,
+    };
+  }
+
+  if (session.status !== QUIZ_STATUS.IN_PROGRESS) {
+    const stats = computeAttemptStats(session.attempts, session.totalQuestions);
+    return {
+      sessionId: session._id,
+      status: QUIZ_STATUS.COMPLETED,
+      isCompleted: true,
+      totalQuestions: session.totalQuestions,
+      answeredCount: stats.answeredCount,
+      unansweredCount: stats.skippedCount,
+      markedCount: session.markedQuestionIds.length,
+    };
+  }
 
   const { answeredCount, skippedCount: unansweredCount } =
     computeAttemptStats(session.attempts, session.totalQuestions);
@@ -1250,10 +1466,25 @@ const getPracticeAvailability = async (
   const examType = (query.examType as string) || (user.plan as string) || EXAM_TYPES.MATURA;
   const currentYear = new Date().getFullYear();
 
+  const selectedProgramId =
+    (query.programId as string) ||
+    (query.departmentId as string) ||
+    (typeof query.departments === "string" ? query.departments : undefined) ||
+    (examType === EXAM_TYPES.ENTRANCE_EXAM ? user.activeProgram || undefined : undefined);
+
+  const deptParam = query.departmentIds || query.departmentId || query.departments || query.programId || (examType === EXAM_TYPES.ENTRANCE_EXAM ? user.activeProgram : undefined);
+  const deptList = deptParam ? (Array.isArray(deptParam) ? deptParam : [deptParam]) : [];
+  const validDeptIds = deptList
+    .filter((d): d is string => typeof d === "string" && Types.ObjectId.isValid(d))
+    .map((d) => new Types.ObjectId(d));
+
   const entitlements = await getUserEntitlements(user);
-  const isPremium =
-    entitlements.hasActiveSubscription &&
-    entitlements.purchasedPlans.includes(examType);
+  const isPremium = isUserEntitledToTest(entitlements, {
+    access: "premium",
+    examType,
+    faculty: (query.facultyId as string) || (user.faculty as string),
+    departments: validDeptIds,
+  });
 
   const matchQuery: Record<string, unknown> = {
     examType,
@@ -1278,27 +1509,22 @@ const getPracticeAvailability = async (
       }
     }
 
-    const deptParam = query.departmentIds || query.departmentId || query.departments;
-    if (deptParam) {
-      const deptList = Array.isArray(deptParam) ? deptParam : [deptParam];
-      const validDeptIds = deptList
-        .filter((d) => typeof d === "string" && Types.ObjectId.isValid(d))
-        .map((d) => new Types.ObjectId(d));
-      if (validDeptIds.length > 0) {
-        matchQuery.departments = { $in: validDeptIds };
-      }
+    if (validDeptIds.length > 0) {
+      matchQuery.departments = { $in: validDeptIds };
     }
   }
 
-  const freeTests = await Test.find({
+  const publishedTests = await Test.find({
     examType: examType as TExamTypes,
-    access: "free",
     status: "published",
     isActive: true,
   })
-    .select("_id")
+    .select("_id access examType faculty departments")
     .lean();
-  const freeTestIds = (freeTests as any[]).map((t) => t._id);
+
+  const accessibleTestIds = (publishedTests as any[])
+    .filter((t) => isUserEntitledToTest(entitlements, t))
+    .map((t) => t._id);
 
   const agg = await Question.aggregate([
     { $match: matchQuery },
@@ -1306,7 +1532,7 @@ const getPracticeAvailability = async (
       $group: {
         _id: { subject: "$subject", year: "$year" },
         totalCount: { $sum: 1 },
-        freeCount: {
+        accessibleCount: {
           $sum: {
             $cond: [
               {
@@ -1317,7 +1543,7 @@ const getPracticeAvailability = async (
                         $size: {
                           $setIntersection: [
                             { $ifNull: ["$testIds", []] },
-                            freeTestIds,
+                            accessibleTestIds,
                           ],
                         },
                       },
@@ -1327,7 +1553,7 @@ const getPracticeAvailability = async (
                   {
                     $and: [
                       { $eq: [{ $size: { $ifNull: ["$testIds", []] } }, 0] },
-                      { $eq: ["$access", "free"] },
+                      isPremium ? { $literal: true } : { $eq: ["$access", "free"] },
                     ],
                   },
                 ],
@@ -1409,17 +1635,16 @@ const getPracticeAvailability = async (
 
     const entry = subjectAvailabilityMap.get(subjIdStr)!;
     const totalCount = row.totalCount || 0;
-    const freeCount = row.freeCount || 0;
-    const availableCount = isPremium ? totalCount : freeCount;
+    const accessibleCount = row.accessibleCount || 0;
 
     entry.totalCount += totalCount;
-    entry.freeCount += freeCount;
-    entry.availableCount += availableCount;
+    entry.freeCount += accessibleCount;
+    entry.availableCount += accessibleCount;
     if (!entry.years.includes(yr)) entry.years.push(yr);
     entry.byYear[String(yr)] = {
       totalCount,
-      freeCount,
-      availableCount,
+      freeCount: accessibleCount,
+      availableCount: accessibleCount,
     };
   }
 
@@ -1428,12 +1653,16 @@ const getPracticeAvailability = async (
   }
 
   const years = Array.from(yearsSet).sort((a, b) => b - a);
-  const subjects = Array.from(subjectAvailabilityMap.values()).filter(
-    (s) => s.totalCount > 0
-  );
+  const subjects = Array.from(subjectAvailabilityMap.values())
+    .filter((s) => s.totalCount > 0)
+    .map((s) => ({
+      ...s,
+      accessibleCount: s.availableCount,
+    }));
 
   return {
     examType,
+    programId: selectedProgramId || null,
     isPremium,
     years,
     subjects,

@@ -20,10 +20,10 @@ const navigateQuestion = async(
       throw new BadRequestError("Invalid question index.");
     }
  
-    // currentIndex update করো
+    // currentIndex ও lastActivityAt update করো
     await QuizSession.updateOne(
       { _id: session._id },
-      { $set: { currentIndex: index } }
+      { $set: { currentIndex: index, lastActivityAt: new Date() } }
     );
  
     // question data return করো

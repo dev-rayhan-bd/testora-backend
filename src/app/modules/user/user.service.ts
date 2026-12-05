@@ -1,7 +1,7 @@
 import { Types } from 'mongoose';
 import { randomUserImage } from '../../../utilities/randomUserImage';
-import { deleteImageFromCloudinary } from '../../cloudinary/deleteImageFromCloudinary';
 import { uploadToCloudinary } from '../../cloudinary/uploadImageToCLoudinary';
+import { storageService } from '../../services/storage.service';
 import { BadRequestError } from '../../errors/request/apiError';
 import { getUserEntitlements } from '../../../helpers/entitlements';
 
@@ -10,6 +10,7 @@ import { USER_ROLE, USER_STATUS } from './user.constant';
 import { IUser, TProfileImage } from './user.interface';
 import User from './user.model';
 import Faculty from '../faculty/faculty.model';
+import Department from '../department/department.model';
 import { sendPushNotificationToToken } from '../../../helpers/firebaseNotification';
 import { TRegistrationPayload, TUserLanguagePayload, TUserProfileUpdatePayload } from './user.validations';
 
@@ -143,13 +144,13 @@ const updateUserProfileImage = async (user: IUser, files: TProfileImage) => {
 
   } catch (error) {
     // Rollback: delete the newly uploaded image
-    await deleteImageFromCloudinary(newProfileImageUrl);
+    await storageService.deleteFile(newProfileImageUrl).catch(() => {});
     throw error;
   }
 
   // Now safely delete the OLD image
-  if (oldAvatarUrl) {
-    await deleteImageFromCloudinary(oldAvatarUrl);
+  if (oldAvatarUrl && !STOCK_PLACEHOLDER_AVATARS.has(oldAvatarUrl)) {
+    await storageService.deleteFile(oldAvatarUrl).catch(() => {});
   }
 
   return { avatar: newProfileImageUrl };
@@ -161,7 +162,7 @@ const removeUserProfileImage = async (user: IUser) => {
 
   if (oldAvatarUrl && !STOCK_PLACEHOLDER_AVATARS.has(oldAvatarUrl)) {
     try {
-      await deleteImageFromCloudinary(oldAvatarUrl);
+      await storageService.deleteFile(oldAvatarUrl);
     } catch {
       // Ignore storage cleanup errors so DB removal succeeds
     }
@@ -240,6 +241,8 @@ const getUserProfile = async (user: IUser) => {
     plan: user.plan || null,
     faculty: user.faculty || null,
     activeProgram: user.activeProgram || null,
+    programId: user.activeProgram || null,
+    activeDepartment: user.activeProgram || null,
     language: user.language,
     planStatus: entitlements.planStatus,
     planName: entitlements.planName,
@@ -247,7 +250,7 @@ const getUserProfile = async (user: IUser) => {
     subscriptionStartDate: entitlements.subscriptionStartDate,
     purchasedPlans: entitlements.purchasedPlans,
     purchasedFaculties: entitlements.purchasedFaculties,
-    purchasedPrograms: entitlements.purchasedFaculties,
+    purchasedPrograms: entitlements.purchasedPrograms,
     subscriptionExpiresAt: entitlements.subscriptionExpiresAt,
   };
 };
@@ -265,31 +268,77 @@ const choosePlan = async (
   }
 ) => {
   user.plan = payload.plan;
-  if (payload.plan === 'provime' && payload.faculty) {
-    let facultyDoc = null;
-    if (Types.ObjectId.isValid(payload.faculty)) {
-      facultyDoc = await Faculty.findById(payload.faculty);
-    } else {
-      facultyDoc = await Faculty.findOne({
-        name: { $regex: new RegExp(`^${payload.faculty.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") }
-      });
-    }
-    if (!facultyDoc) {
-      throw new BadRequestError('Faculty not found with the provided ID or name.');
-    }
-    user.faculty = facultyDoc.name;
-    // Note: choosePlan is only selecting the target browsing category/faculty.
-    // It does NOT purchase the faculty (purchasedFaculties is only updated upon successful payment verification).
-  }
 
-  const chosenProgram =
-    payload.activeProgram ||
-    payload.programId ||
-    payload.program ||
-    payload.departmentId ||
-    payload.department;
-  if (payload.plan === 'provime' && chosenProgram !== undefined) {
-    user.activeProgram = chosenProgram ? String(chosenProgram) : null;
+  const isProvime = payload.plan === 'provime' || payload.plan === 'entrance_exam';
+  if (isProvime) {
+    const chosenProgramRaw =
+      payload.programId ??
+      payload.activeProgram ??
+      payload.program ??
+      payload.departmentId ??
+      payload.department;
+
+    let resolvedFacultyName: string | undefined;
+    let resolvedProgramId: string | null | undefined;
+
+    if (chosenProgramRaw !== undefined) {
+      const programStr = chosenProgramRaw ? String(chosenProgramRaw).trim() : '';
+      if (!programStr) {
+        resolvedProgramId = null;
+      } else {
+        let deptDoc = null;
+        if (Types.ObjectId.isValid(programStr)) {
+          deptDoc = await Department.findById(programStr).populate('faculty', 'name');
+        } else {
+          const escaped = programStr.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          deptDoc = await Department.findOne({
+            $or: [
+              { name: { $regex: new RegExp(`^${escaped}$`, 'i') } },
+              { nameInEnglish: { $regex: new RegExp(`^${escaped}$`, 'i') } },
+              { nameInAlbanian: { $regex: new RegExp(`^${escaped}$`, 'i') } },
+              { slug: { $regex: new RegExp(`^${escaped}$`, 'i') } },
+            ],
+          }).populate('faculty', 'name');
+        }
+        if (deptDoc) {
+          resolvedProgramId = deptDoc._id.toString();
+          const deptFaculty = (deptDoc as any).faculty;
+          if (deptFaculty && typeof deptFaculty === 'object' && deptFaculty.name) {
+            resolvedFacultyName = deptFaculty.name;
+          }
+        } else {
+          resolvedProgramId = programStr;
+        }
+      }
+    }
+
+    if (payload.faculty) {
+      let facultyDoc = null;
+      if (Types.ObjectId.isValid(payload.faculty)) {
+        facultyDoc = await Faculty.findById(payload.faculty);
+      } else {
+        facultyDoc = await Faculty.findOne({
+          name: { $regex: new RegExp(`^${payload.faculty.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i") }
+        });
+      }
+      if (!facultyDoc) {
+        throw new BadRequestError('Faculty not found with the provided ID or name.');
+      }
+      // If program resolved to a different faculty, keep program's faculty as authoritative
+      const newFacultyName = resolvedFacultyName || facultyDoc.name;
+      if (user.faculty && user.faculty !== newFacultyName && chosenProgramRaw === undefined) {
+        // Faculty changed without a new program -> clear stale activeProgram
+        user.activeProgram = null;
+      }
+      user.faculty = newFacultyName;
+    } else if (resolvedFacultyName) {
+      // Program was provided without faculty -> sync faculty to match the program
+      user.faculty = resolvedFacultyName;
+    }
+
+    if (resolvedProgramId !== undefined) {
+      user.activeProgram = resolvedProgramId;
+    }
   }
 
   await user.save();

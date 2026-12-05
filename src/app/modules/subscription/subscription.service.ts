@@ -7,6 +7,7 @@ import {
 } from "../../errors/request/apiError";
 import User from "../user/user.model";
 import Faculty from "../faculty/faculty.model";
+import Department from "../department/department.model";
 import {
   PAYMENT_PROVIDER,
   SUBSCRIPTION_PLAN,
@@ -22,6 +23,79 @@ import {
   TVerifySubscriptionPayload,
 } from "./subscription.zod";
 import { normalizePlanStatus } from "../../../helpers/entitlements";
+
+const attachPurchasedFacultyAndProgram = async (user: any, payload: any) => {
+  const facultyParam = (payload?.faculty || payload?.facultyId || "").trim();
+  const programParam = (
+    payload?.programId ||
+    payload?.activeProgram ||
+    payload?.program ||
+    payload?.departmentId ||
+    payload?.department ||
+    ""
+  ).trim();
+
+  if (programParam) {
+    let deptDoc = null;
+    if (Types.ObjectId.isValid(programParam)) {
+      deptDoc = await Department.findById(programParam).populate("faculty", "name");
+    } else {
+      const escaped = programParam.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      deptDoc = await Department.findOne({
+        $or: [
+          { name: { $regex: new RegExp(`^${escaped}$`, "i") } },
+          { slug: { $regex: new RegExp(`^${escaped}$`, "i") } },
+        ],
+      }).populate("faculty", "name");
+    }
+    if (deptDoc) {
+      user.activeProgram = deptDoc._id.toString();
+      if (!user.purchasedPrograms) user.purchasedPrograms = [];
+      const deptObjId = deptDoc._id as Types.ObjectId;
+      if (!user.purchasedPrograms.some((id: any) => id.toString() === deptObjId.toString())) {
+        user.purchasedPrograms.push(deptObjId);
+      }
+      const deptFaculty = (deptDoc as any).faculty;
+      if (deptFaculty && typeof deptFaculty === "object") {
+        user.faculty = deptFaculty.name;
+        if (!user.purchasedFaculties) user.purchasedFaculties = [];
+        const fObjId = deptFaculty._id as Types.ObjectId;
+        if (!user.purchasedFaculties.some((id: any) => id.toString() === fObjId.toString())) {
+          user.purchasedFaculties.push(fObjId);
+        }
+      }
+    }
+  }
+
+  if (facultyParam) {
+    let facultyDoc = null;
+    if (Types.ObjectId.isValid(facultyParam)) {
+      facultyDoc = await Faculty.findById(facultyParam);
+    } else {
+      facultyDoc = await Faculty.findOne({
+        name: {
+          $regex: new RegExp(
+            `^${facultyParam.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
+            "i"
+          ),
+        },
+      });
+    }
+
+    if (facultyDoc) {
+      user.faculty = facultyDoc.name;
+      if (!user.purchasedFaculties) user.purchasedFaculties = [];
+      const facultyObjId = facultyDoc._id as Types.ObjectId;
+      if (
+        !user.purchasedFaculties.some(
+          (id: any) => id.toString() === facultyObjId.toString()
+        )
+      ) {
+        user.purchasedFaculties.push(facultyObjId);
+      }
+    }
+  }
+};
 
 // Helper to map product title or entitlement IDs to internal plan enum if matching
 const mapProductToPlan = (
@@ -160,38 +234,8 @@ const recordInAppPurchase = async (
     user.plan = internalPlan as any;
   }
 
-  // If faculty is passed (e.g. for Provime entrance exam), associate faculty with user
-  const facultyParam = (payload.faculty || payload.facultyId || "").trim();
-  if (facultyParam) {
-    let facultyDoc = null;
-    if (Types.ObjectId.isValid(facultyParam)) {
-      facultyDoc = await Faculty.findById(facultyParam);
-    } else {
-      facultyDoc = await Faculty.findOne({
-        name: {
-          $regex: new RegExp(
-            `^${facultyParam.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
-            "i"
-          ),
-        },
-      });
-    }
-
-    if (facultyDoc) {
-      user.faculty = facultyDoc.name;
-      if (!user.purchasedFaculties) {
-        user.purchasedFaculties = [];
-      }
-      const facultyObjId = facultyDoc._id as Types.ObjectId;
-      if (
-        !user.purchasedFaculties.some(
-          (id: any) => id.toString() === facultyObjId.toString()
-        )
-      ) {
-        user.purchasedFaculties.push(facultyObjId);
-      }
-    }
-  }
+  // If faculty or program is passed (e.g. for Provime entrance exam), associate with user
+  await attachPurchasedFacultyAndProgram(user, payload);
 
   await user.save();
 
@@ -359,36 +403,8 @@ const verifySubscription = async (
     });
   }
 
-  // 6. Handle Faculty assignment if provime
-  const facultyParam = (payload.faculty || payload.facultyId || "").trim();
-  if (facultyParam) {
-    let facultyDoc = null;
-    if (Types.ObjectId.isValid(facultyParam)) {
-      facultyDoc = await Faculty.findById(facultyParam);
-    } else {
-      facultyDoc = await Faculty.findOne({
-        name: {
-          $regex: new RegExp(
-            `^${facultyParam.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`,
-            "i"
-          ),
-        },
-      });
-    }
-
-    if (facultyDoc) {
-      user.faculty = facultyDoc.name;
-      if (!user.purchasedFaculties) user.purchasedFaculties = [];
-      const facultyObjId = facultyDoc._id as Types.ObjectId;
-      if (
-        !user.purchasedFaculties.some(
-          (id: any) => id.toString() === facultyObjId.toString()
-        )
-      ) {
-        user.purchasedFaculties.push(facultyObjId);
-      }
-    }
-  }
+  // 6. Handle Faculty & Program assignment if provime
+  await attachPurchasedFacultyAndProgram(user, payload);
 
   // 7. Update User profile
   user.subscription = subscription._id as any;

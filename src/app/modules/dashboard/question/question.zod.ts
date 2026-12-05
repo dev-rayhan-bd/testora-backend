@@ -292,7 +292,12 @@ export const createDashboardTestSchema = z.object({
   ),
 });
 
-export const updateDashboardTestSchema = createDashboardTestSchema.partial();
+export const updateDashboardTestSchema = createDashboardTestSchema.partial().extend({
+  durationMinutes: z.preprocess(
+    (val) => (val === undefined ? undefined : val === "" || val === null ? null : Number(val)),
+    z.number().int().positive("Duration must be a positive whole number").nullable().optional()
+  ),
+});
 
 export const updateTestStatusSchema = z.object({
   status: z.enum(["published", "draft", "hidden"], {

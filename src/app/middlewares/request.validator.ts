@@ -53,11 +53,20 @@ export const validateFormDataRequest = (schema: z.ZodType<any>) => {
       try {
         payload = typeof req.body.data === 'string' ? JSON.parse(req.body.data) : req.body.data;
       } catch (err: any) {
+        const headerLang =
+          (req.headers['x-language'] as string) ||
+          (req.headers['accept-language'] as string) ||
+          '';
+        const isSq =
+          headerLang.toLowerCase().startsWith('sq') ||
+          headerLang.toLowerCase().startsWith('al');
         sendResponse(res, {
           statusCode: StatusCodes.BAD_REQUEST,
           status: 'failed',
           success: false,
-          message: 'Invalid JSON string provided in `data` field!',
+          message: isSq
+            ? 'Tekst JSON i pavlefshëm në fushën `data`!'
+            : 'Invalid JSON string provided in `data` field!',
         });
         return;
       }

@@ -42,6 +42,7 @@ const envSchema = z.object({
   STORAGE_DRIVER: z.enum(['auto', 'cloudinary', 's3']).default('auto'),
   REVENUECAT_WEBHOOK_AUTH_KEY: z.string().optional().default('3d8f1fa1a8df7e01bdb6d04eeb9cd98519e93c688b2f0b84'),
   REVENUECAT_SECRET_KEY: z.string().optional().default(''),
+  QUIZ_SESSION_LIMIT: z.preprocess((val) => (val === undefined || val === '' ? 20 : Number(val)), z.number().int().positive().default(20)),
 });
 
 const envVars = envSchema.parse(process.env);
@@ -81,4 +82,5 @@ export default {
   storage_driver: envVars.STORAGE_DRIVER,
   revenuecat_webhook_auth_key: envVars.REVENUECAT_WEBHOOK_AUTH_KEY,
   revenuecat_secret_key: envVars.REVENUECAT_SECRET_KEY,
+  quiz_session_limit: envVars.QUIZ_SESSION_LIMIT,
 };

@@ -84,6 +84,11 @@ export const userSchema = new Schema<IUser>(
       ref: 'Faculty',
       default: []
     }],
+    purchasedPrograms: [{
+      type: Schema.Types.ObjectId,
+      ref: 'Department',
+      default: []
+    }],
     subscription: {
       type: Schema.Types.ObjectId,
       ref: 'Subscription',

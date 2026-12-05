@@ -12,17 +12,55 @@ export interface IGenericErrorResponse {
   errorCode?: string;
   message: string;
   errors?: Record<string, string>;
+  limit?: number;
+  [key: string]: any;
 }
 
 const VALIDATION_SQ_MAP: Record<string, string> = {
   'please provide a valid email address': 'Ju lutemi vendosni një adresë email të vlefshme',
+  'invalid email': 'Email i pavlefshëm',
+  'invalid email format': 'Formati i email-it është i pavlefshëm',
   'email address is required': 'Adresa e email-it është e detyrueshme',
+  'email is required': 'Email-i është i detyrueshëm',
   'email cannot be null': 'Email-i nuk mund të jetë bosh',
   'email must be text': 'Email-i duhet të jetë tekst',
   'password is required': 'Fjalëkalimi është i detyrueshëm',
   'password must be at least 6 characters long': 'Fjalëkalimi duhet të ketë të paktën 6 karaktere',
+  'password must be at least 8 characters long': 'Fjalëkalimi duhet të ketë të paktën 8 karaktere',
   'otp must be exactly 6 digits': 'Kodi OTP duhet të ketë saktësisht 6 shifra',
   'full name is required': 'Emri i plotë është i detyrueshëm',
+  'first name is required': 'Emri është i detyrueshëm',
+  'last name is required': 'Mbiemri është i detyrueshëm',
+  'required': 'Kjo fushë është e detyrueshme',
+  'duration must be a positive whole number': 'Kohëzgjatja duhet të jetë një numër i plotë pozitiv',
+  'duration minutes must be a number': 'Minutat e kohëzgjatjes duhet të jenë numër',
+  'invalid json string provided in `data` field!': 'Tekst JSON i pavlefshëm në fushën `data`!',
+};
+
+const translateValidationMessageToSq = (raw: string): string => {
+  const trimmed = (raw || '').trim();
+  const lower = trimmed.toLowerCase();
+  if (VALIDATION_SQ_MAP[lower]) {
+    return VALIDATION_SQ_MAP[lower];
+  }
+  const minCharMatch = trimmed.match(/at least (\d+) character/i);
+  if (minCharMatch) {
+    return `Duhet të ketë të paktën ${minCharMatch[1]} karaktere`;
+  }
+  const maxCharMatch = trimmed.match(/at most (\d+) character/i);
+  if (maxCharMatch) {
+    return `Duhet të ketë më së shumti ${maxCharMatch[1]} karaktere`;
+  }
+  if (lower.startsWith('expected ') && lower.includes('received ')) {
+    return 'Tipi i të dhënave është i pavlefshëm';
+  }
+  if (lower.startsWith('invalid enum value') || lower.startsWith('invalid option')) {
+    return 'Vlerë e pavlefshme e zgjedhur';
+  }
+  if (lower.includes('is required')) {
+    return 'Kjo fushë është e detyrueshme';
+  }
+  return raw;
 };
 
 const resolveErrorCodeAndLocalization = (
@@ -121,6 +159,8 @@ export const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): vo
       success: false,
       status: err.status || 'failed',
       message: err.message,
+      ...(err.errors ? { errors: err.errors } : {}),
+      ...(err.meta || {}),
     };
   } else {
     customError = {
@@ -155,8 +195,7 @@ export const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): vo
   if ((reqLang === 'sq' || reqLang === 'al' || reqLang === 'albanian') && customError.errors) {
     const localizedErrors: Record<string, string> = {};
     for (const [k, v] of Object.entries(customError.errors)) {
-      const translated = VALIDATION_SQ_MAP[(v || '').toLowerCase().trim()];
-      localizedErrors[k] = translated || v;
+      localizedErrors[k] = translateValidationMessageToSq(v || '');
     }
     customError.errors = localizedErrors;
   }

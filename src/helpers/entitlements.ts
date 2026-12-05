@@ -4,6 +4,7 @@ import { IUser } from "../app/modules/user/user.interface";
 import Subscription from "../app/modules/subscription/subscription.model";
 import { SUBSCRIPTION_STATUS } from "../app/modules/subscription/subscription.constant";
 import Faculty from "../app/modules/faculty/faculty.model";
+import Department from "../app/modules/department/department.model";
 
 export type TStandardizedPlanStatus =
   | "matura"
@@ -20,6 +21,7 @@ export interface IUserEntitlements {
   subscriptionStartDate: string | null;
   purchasedPlans: string[];
   purchasedFaculties: string[];
+  purchasedPrograms: string[];
   subscriptionExpiresAt: string | null;
 }
 
@@ -36,7 +38,7 @@ export const normalizePlanStatus = (
 };
 
 export const getUserEntitlements = async (
-  user: IUser | { _id: Types.ObjectId | string; plan?: string; faculty?: string; purchasedFaculties?: any[] }
+  user: IUser | { _id: Types.ObjectId | string; plan?: string; faculty?: string; purchasedFaculties?: any[]; purchasedPrograms?: any[] }
 ): Promise<IUserEntitlements> => {
   if (!user || !user._id) {
     return {
@@ -47,6 +49,7 @@ export const getUserEntitlements = async (
       subscriptionStartDate: null,
       purchasedPlans: [],
       purchasedFaculties: [],
+      purchasedPrograms: [],
       subscriptionExpiresAt: null,
     };
   }
@@ -75,6 +78,7 @@ export const getUserEntitlements = async (
       subscriptionStartDate: null,
       purchasedPlans: [],
       purchasedFaculties: [],
+      purchasedPrograms: [],
       subscriptionExpiresAt: null,
     };
   }
@@ -166,12 +170,14 @@ export const getUserEntitlements = async (
       subscriptionStartDate: null,
       purchasedPlans: [],
       purchasedFaculties: [],
+      purchasedPrograms: [],
       subscriptionExpiresAt: null,
     };
   }
 
-  // Resolve purchased faculties ONLY for paid provime/full_access subscriptions
+  // Resolve purchased faculties & programs ONLY for paid provime/full_access subscriptions
   const purchasedFacultiesSet = new Set<string>();
+  const purchasedProgramsSet = new Set<string>();
 
   if (purchasedPlans.includes(EXAM_TYPES.ENTRANCE_EXAM) || hasFullAccess) {
     const rawPurchasedFaculties = (user as any).purchasedFaculties || [];
@@ -180,9 +186,26 @@ export const getUserEntitlements = async (
         purchasedFacultiesSet.add(f.toString());
       }
     }
+    const rawPurchasedPrograms = (user as any).purchasedPrograms || [];
+    for (const p of rawPurchasedPrograms) {
+      if (p) {
+        purchasedProgramsSet.add(p.toString());
+      }
+    }
+    if (purchasedFacultiesSet.size > 0 && purchasedProgramsSet.size === 0) {
+      const deptDocs = await Department.find({
+        faculty: { $in: Array.from(purchasedFacultiesSet) },
+      })
+        .select("_id")
+        .lean();
+      for (const d of deptDocs) {
+        purchasedProgramsSet.add(d._id.toString());
+      }
+    }
   }
 
   const purchasedFaculties = Array.from(purchasedFacultiesSet);
+  const purchasedPrograms = Array.from(purchasedProgramsSet);
 
   const planNameMap: Record<string, string> = {
     full_access: "Full Access",
@@ -200,6 +223,7 @@ export const getUserEntitlements = async (
     subscriptionStartDate,
     purchasedPlans,
     purchasedFaculties,
+    purchasedPrograms,
     subscriptionExpiresAt: latestExpiresAt ? latestExpiresAt.toISOString() : null,
   };
 };
@@ -210,6 +234,7 @@ export const isUserEntitledToTest = (
     access?: string;
     examType: string;
     faculty?: any;
+    departments?: any[];
   }
 ): boolean => {
   // If test is free, anyone can access
@@ -227,15 +252,28 @@ export const isUserEntitledToTest = (
     return false;
   }
 
-  // If provime, verify faculty matches purchasedFaculties
+  // If provime, verify per-program (departments) first, then faculty
   if (examType === EXAM_TYPES.ENTRANCE_EXAM || examType === "provime") {
-    if (!test.faculty) {
-      return true; // if test has no faculty restriction, allowed
+    const testDeptIds = Array.isArray(test.departments)
+      ? test.departments
+          .map((d: any) =>
+            typeof d === "object" && d?._id ? d._id.toString() : d?.toString()
+          )
+          .filter(Boolean)
+      : [];
+
+    if (testDeptIds.length > 0 && entitlements.purchasedPrograms.length > 0) {
+      return testDeptIds.some((id) => entitlements.purchasedPrograms.includes(id));
     }
 
-    const testFacultyId = (typeof test.faculty === "object" && test.faculty?._id)
-      ? test.faculty._id.toString()
-      : test.faculty.toString();
+    if (!test.faculty) {
+      return true; // if test has no faculty/program restriction, allowed
+    }
+
+    const testFacultyId =
+      typeof test.faculty === "object" && test.faculty?._id
+        ? test.faculty._id.toString()
+        : test.faculty.toString();
 
     return entitlements.purchasedFaculties.includes(testFacultyId);
   }

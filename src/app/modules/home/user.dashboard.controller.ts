@@ -18,7 +18,7 @@ const getExamReadiness = asyncHandler(async (req: Request, res: Response) => {
 
 
 const getInProgressSessions = asyncHandler(async (req: Request, res: Response) => {
-    const result = await userDashboardService.getInProgressSessions(req.user);
+    const result = await userDashboardService.getInProgressSessions(req.user, req.query);
     sendResponse(res, {
         statusCode: StatusCodes.OK,
         success: true,
@@ -48,7 +48,7 @@ const getSubscriptionPlan = asyncHandler(async (req: Request, res: Response) => 
 });
 
 const getWeakTopics = asyncHandler(async (req: Request, res: Response) => {
-    const result = await userDashboardService.getWeakTopics(req.user);
+    const result = await userDashboardService.getWeakTopics(req.user, req.query);
     sendResponse(res, {
         statusCode: StatusCodes.OK,
         success: true,

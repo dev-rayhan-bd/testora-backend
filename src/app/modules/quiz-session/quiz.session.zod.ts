@@ -11,6 +11,8 @@ export const quizSessionSchema = z.object({
     mode: z.enum(["timed", "untimed"]).optional().default("untimed"),
     isTimed: z.boolean().optional(),
     durationMinutes: z.coerce.number().optional(),
+    replaceSessionId: z.string().optional(),
+    programId: z.string().optional(),
 });
 
 const fullSimulationSchema = z.object({
@@ -20,6 +22,8 @@ const fullSimulationSchema = z.object({
     isTimed: z.boolean().optional(),
     restart: z.boolean().optional(),
     forceNew: z.boolean().optional(),
+    replaceSessionId: z.string().optional(),
+    programId: z.string().optional(),
 }).superRefine((data, ctx) => {
     if (data.subjects?.length === 0 && data.departments?.length === 0) {
         ctx.addIssue({

@@ -30,9 +30,10 @@ export interface IUser extends Document {
     phoneVerifiedAt: Date | null;
   };
   plan?: string;
-  faculty?: string;
+  faculty?: string | null;
   activeProgram?: string | null;
   purchasedFaculties?: Types.ObjectId[];
+  purchasedPrograms?: Types.ObjectId[];
   subscription?: Types.ObjectId;
   language?: TUserLanguages;
   role: TUserRole;

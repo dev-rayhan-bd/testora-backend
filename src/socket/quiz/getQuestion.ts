@@ -19,7 +19,7 @@ const getQuestion = async (sessionId: string, userId: Types.ObjectId, index: num
   if (index >= 0 && index < session.totalQuestions) {
     await QuizSession.updateOne(
       { _id: session._id },
-      { $set: { currentIndex: index } }
+      { $set: { currentIndex: index, lastActivityAt: new Date() } }
     );
   }
 

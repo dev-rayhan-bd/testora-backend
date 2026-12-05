@@ -2,8 +2,12 @@ import { StatusCodes } from 'http-status-codes';
 import { CustomError } from './customError';
 
 export class BadRequestError extends CustomError {
-  constructor(message = 'Bad request', errors?: Record<string, string>) {
-    super(message, StatusCodes.BAD_REQUEST, errors);
+  constructor(
+    message = 'Bad request',
+    errors?: Record<string, string>,
+    meta?: Record<string, any>
+  ) {
+    super(message, StatusCodes.BAD_REQUEST, errors, meta);
   }
 }
 

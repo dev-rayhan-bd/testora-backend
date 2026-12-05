@@ -25,6 +25,19 @@ export const handleQuizEvents = (
       try {
         const data = await joinQuiz(sessionId, new Types.ObjectId(userId));
 
+        if (data.isCompleted || data.status === "completed") {
+          socket.emit(SOCKET_EVENTS.QUIZ_COMPLETED, {
+            sessionId: data.sessionId,
+            status: "completed",
+            message: "Quiz already completed.",
+            totalQuestions: data.totalQuestions,
+            correctCount: data.correctCount,
+            incorrectCount: data.incorrectCount,
+            remainingSeconds: 0,
+          });
+          return;
+        }
+
         socket.emit(SOCKET_EVENTS.QUIZ_JOINED, {
           remainingSeconds: data.remainingSeconds,
           isUntimed: data.isUntimed,

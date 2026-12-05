@@ -91,6 +91,7 @@ const submitAnswer = async (
         attempts: updatedAttempts,
         correctCount,
         incorrectCount,
+        lastActivityAt: now,
       },
     }
   );

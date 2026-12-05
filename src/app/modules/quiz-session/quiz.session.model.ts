@@ -73,6 +73,10 @@ const QuizSessionSchema = new Schema<IQuizSession>(
       type: [Schema.Types.ObjectId],
       ref: "Department",
     },
+    programId: {
+      type: String,
+      default: null,
+    },
     questionIds: {
       type: [Schema.Types.ObjectId],
       ref: "Question",
@@ -137,6 +141,10 @@ const QuizSessionSchema = new Schema<IQuizSession>(
       type: Date,
       default: Date.now,
     },
+    lastActivityAt: {
+      type: Date,
+      default: Date.now,
+    },
     completedAt: {
       type: Date,
     },
@@ -150,6 +158,7 @@ const QuizSessionSchema = new Schema<IQuizSession>(
 // Indexes
 QuizSessionSchema.index({ user: 1, status: 1 });
 QuizSessionSchema.index({ user: 1, examType: 1 });
+QuizSessionSchema.index({ user: 1, examType: 1, programId: 1, status: 1 });
 QuizSessionSchema.index({ questionIds: 1 });
 QuizSessionSchema.index({ questionId: 1 });
 QuizSessionSchema.index({ subjectId: 1 });
