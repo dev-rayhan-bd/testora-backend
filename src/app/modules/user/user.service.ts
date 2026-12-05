@@ -227,8 +227,23 @@ const sanitizeAvatar = (avatar?: string | null): string | null => {
   return avatar;
 };
 
+// The account stores the faculty by name; resolve its id so the app can send it back to choose-plan.
+const resolveFacultyId = async (faculty?: string | null): Promise<string | null> => {
+  if (!faculty) return null;
+  if (Types.ObjectId.isValid(faculty)) return faculty;
+  const escaped = faculty.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const regex = new RegExp(`^${escaped}$`, 'i');
+  const doc = await Faculty.findOne({
+    $or: [{ name: regex }, { nameInAlbanian: regex }, { nameInEnglish: regex }],
+  })
+    .select('_id')
+    .lean();
+  return doc ? String(doc._id) : null;
+};
+
 const getUserProfile = async (user: IUser) => {
   const entitlements = await getUserEntitlements(user);
+  const facultyId = await resolveFacultyId(user.faculty);
   const split = resolveNames({ fullName: user.fullName });
 
   return {
@@ -240,6 +255,7 @@ const getUserProfile = async (user: IUser) => {
     avatar: sanitizeAvatar(user.avatar),
     plan: user.plan || null,
     faculty: user.faculty || null,
+    facultyId,
     activeProgram: user.activeProgram || null,
     programId: user.activeProgram || null,
     activeDepartment: user.activeProgram || null,
@@ -259,7 +275,7 @@ const choosePlan = async (
   user: IUser,
   payload: {
     plan: string;
-    faculty?: string;
+    faculty?: string | null;
     activeProgram?: string;
     program?: string;
     programId?: string;
@@ -270,7 +286,16 @@ const choosePlan = async (
   user.plan = payload.plan;
 
   const isProvime = payload.plan === 'provime' || payload.plan === 'entrance_exam';
-  if (isProvime) {
+  if (!isProvime) {
+    // Faculty and program belong to Entrance Exams only: clear them for Matura / Semimatura
+    user.faculty = null;
+    user.activeProgram = null;
+  } else if (payload.faculty === null || (typeof payload.faculty === 'string' && payload.faculty.trim() === '')) {
+    // Explicit reset: faculty null or "" clears the faculty and its program
+    user.faculty = null;
+    user.activeProgram = null;
+  }
+  if (isProvime && payload.faculty !== null && !(typeof payload.faculty === 'string' && payload.faculty.trim() === '')) {
     const chosenProgramRaw =
       payload.programId ??
       payload.activeProgram ??
@@ -356,7 +381,9 @@ const getUserPlan = async (user: IUser) => {
   return {
     plan: user.plan ? user.plan : null,
     faculty,
+    facultyId: await resolveFacultyId(faculty),
     activeProgram,
+    programId: activeProgram,
   };
 };
 

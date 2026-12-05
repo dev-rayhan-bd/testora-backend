@@ -18,7 +18,9 @@ export const quizSessionSchema = z.object({
 const fullSimulationSchema = z.object({
     subjects: z.array(z.string({ message: "Subject ID must be a string" })).optional(),
     departments: z.array(z.string({ message: "Department ID must be a string" })).optional(),
-    mode: z.enum(["timed", "untimed"]).optional().default("timed"),
+    // No default: when neither mode nor isTimed is sent, the test's duration decides
+    // (Timed if it has one, Untimed otherwise).
+    mode: z.enum(["timed", "untimed"]).optional(),
     isTimed: z.boolean().optional(),
     restart: z.boolean().optional(),
     forceNew: z.boolean().optional(),

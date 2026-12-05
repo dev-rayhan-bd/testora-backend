@@ -25,7 +25,8 @@ const loginWithCredential = async (credential: TLoginPayload) => {
   const { email, password } = credential;
 
   const user = await userRepository.findByEmail(email);
-  if (!user) throw new UnauthorizedError('user not found with this email');
+  // Same generic message for "no such email" and "wrong password": never reveal which emails are registered
+  if (!user) throw new UnauthorizedError('Invalid email or password.');
 
   console.log(user)
   if (user.deletedAt) {
@@ -44,7 +45,7 @@ const loginWithCredential = async (credential: TLoginPayload) => {
   }
 
   const isPasswordMatch = await user.isPasswordMatched(password);
-  if (!isPasswordMatch) throw new BadRequestError(`password didn't match`);
+  if (!isPasswordMatch) throw new UnauthorizedError('Invalid email or password.');
 
   if (!user.verification.emailVerifiedAt) {
     try {

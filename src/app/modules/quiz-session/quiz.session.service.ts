@@ -466,9 +466,15 @@ const startFullSimulationQuizImpl = async (user: IUser, testId: string, payload:
   const hasConfiguredDuration = Boolean(
     (test as any).durationMinutes && Number((test as any).durationMinutes) > 0
   );
-  // If test has no configured duration, only Untimed mode is permitted (no 1-min fallback)
-  const isUntimed =
-    payload.mode === "untimed" || payload.isTimed === false || !hasConfiguredDuration;
+  // If test has no configured duration, only Untimed mode is permitted (no 1-min fallback).
+  // An explicit Timed request for such a test is rejected, never silently turned into
+  // Untimed (that used to resume the Untimed attempt instead of starting a Timed one).
+  const wantsUntimed = payload.mode === "untimed" || payload.isTimed === false;
+  const wantsTimedExplicitly = !wantsUntimed && (payload.isTimed === true || payload.mode === "timed");
+  if (wantsTimedExplicitly && !hasConfiguredDuration) {
+    throw new BadRequestError("This test has no duration. Only Untimed mode is available.");
+  }
+  const isUntimed = wantsUntimed || !hasConfiguredDuration;
   const targetMode: "timed" | "untimed" = isUntimed ? "untimed" : "timed";
   const requestedDeptIds = (payload.departments || []).map((id) => new Types.ObjectId(id));
   const activeProgramId = resolveProgramId(user, (test as any).examType || (user.plan as string), payload);
@@ -1097,6 +1103,7 @@ const completeQuiz = async (sessionId: string, user: IUser) => {
         name: string;
         questions: {
           index: number;
+          questionIndex: number;
           questionId: Types.ObjectId;
           status: "correct" | "incorrect" | "unanswered";
         }[];
@@ -1118,7 +1125,8 @@ const completeQuiz = async (sessionId: string, user: IUser) => {
     }
 
     subjectQuestionMap.get(key)!.questions.push({
-      index: index + 1,
+      index: index + 1, // 1-based question number (display)
+      questionIndex: index, // 0-based, use for /quiz/review and the quiz socket
       questionId: qId,
       status: !attempt
         ? "unanswered"
@@ -1150,13 +1158,13 @@ const getQuestionReview = async (
   const session = await QuizSession.findOne({
     _id: new Types.ObjectId(sessionId),
     user: userId,
-  }).select("status questionIds attempts");
+  }).select("status questionIds attempts totalQuestions");
 
-  console.log({ index, sessionId })
   if (!session) throw new NotFoundError("Session not found.");
   if (session.status !== "completed") throw new BadRequestError("Quiz not completed.");
 
-  const questionId = session.questionIds[index - 1];
+  // `index` is 0-based (0 = first question)
+  const questionId = session.questionIds[index];
   if (!questionId) throw new BadRequestError("Invalid index.");
 
   const question = await Question.findById(questionId)
@@ -1186,7 +1194,9 @@ const getQuestionReview = async (
     : null;
 
   return {
-    index,
+    index, // 0-based
+    questionNumber: index + 1, // 1-based, for display
+    totalQuestions: session.totalQuestions,
     questionText: question.questionText,
     questionImage: qImg,
     questionImageUrl: qImg,
@@ -1520,6 +1530,7 @@ const getQuizResult = async (sessionId: string, user: IUser) => {
       name: string;
       questions: {
         index: number;
+        questionIndex: number;
         questionId: Types.ObjectId;
         status: "correct" | "incorrect" | "unanswered";
       }[];
@@ -1544,7 +1555,8 @@ const getQuizResult = async (sessionId: string, user: IUser) => {
     }
 
     subjectQuestionMap.get(key)!.questions.push({
-      index: index + 1,
+      index: index + 1, // 1-based question number (display)
+      questionIndex: index, // 0-based, use for /quiz/review and the quiz socket
       questionId: qId,
       status: !attempt
         ? "unanswered"
@@ -1606,7 +1618,10 @@ const getPracticeAvailability = async (
   };
 
   if (examType === EXAM_TYPES.ENTRANCE_EXAM) {
-    const facultyParam = (query.facultyId as string) || (user.faculty as string);
+    // A selected program already determines its faculty: never combine it with the
+    // user's saved faculty (that returned 0 questions for a program of another faculty).
+    const facultyParam =
+      (query.facultyId as string) || (validDeptIds.length === 0 ? (user.faculty as string) : undefined);
     if (facultyParam) {
       if (Types.ObjectId.isValid(facultyParam)) {
         matchQuery.faculty = new Types.ObjectId(facultyParam);

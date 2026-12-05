@@ -33,6 +33,8 @@ const getRecentActivity = asyncHandler(async (req: Request, res: Response) => {
         statusCode: StatusCodes.OK,
         success: true,
         message: 'Recent activity fetched successfully',
+        // Paging info at the top level (standard response shape); also kept inside data
+        meta: result.meta,
         data: result,
     });
 });

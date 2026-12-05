@@ -98,14 +98,20 @@ const getQuizSummary = asyncHandler(async (req: Request, res: Response) => {
 
 const getReviewQuiz = asyncHandler(async (req: Request, res: Response) => {
   const { sessionId } = req.params;
-  const { index } = req.body;
-  if (!index) {
+  // 0-based question index (0 = first question), same as the quiz socket events.
+  // Accepts a number or a numeric string ("0"), from the body or the query string.
+  const rawIndex = req.body?.index ?? req.query?.index;
+  if (rawIndex === undefined || rawIndex === null || String(rawIndex).trim() === "") {
     throw new BadRequestError("Question index is required.");
+  }
+  const index = Number(rawIndex);
+  if (!Number.isInteger(index) || index < 0) {
+    throw new BadRequestError("Invalid index.");
   }
   const result = await quizSessionService.getQuestionReview(
     sessionId as string,
     req.user._id,
-    Number(index),
+    index,
     req.user.language
   );
   sendResponse(res, {

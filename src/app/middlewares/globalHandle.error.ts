@@ -104,10 +104,80 @@ const translateZodIssueToSq = (raw: string, issue: TZodIssueInfo): string => {
   }
 };
 
+// Albanian text for every student-facing error message thrown by the API.
+// Keys are the English message in lower case.
 const TOP_LEVEL_SQ: Record<string, string> = {
   'mongoose validation error': 'Validimi dështoi',
   'invalid mongodb objectid': 'ID e pavlefshme',
   'duplicate key error': 'Kjo vlerë ekziston tashmë',
+  // Auth & account
+  'invalid email or password.': 'Email-i ose fjalëkalimi është i pasaktë.',
+  'an account with this email already exists.': 'Një llogari me këtë email ekziston tashmë.',
+  'current password is incorrect': 'Fjalëkalimi aktual është i pasaktë.',
+  'otp is incorrect': 'Kodi OTP është i pasaktë.',
+  'otp is incorrect.': 'Kodi OTP është i pasaktë.',
+  'otp not found. please request a fresh otp': 'Kodi OTP nuk u gjet. Kërkoni një kod të ri.',
+  'otp has expired. please request a fresh otp!': 'Kodi OTP ka skaduar. Kërkoni një kod të ri.',
+  'this account is already verified!': 'Kjo llogari është verifikuar tashmë.',
+  'this account is pending verification from admin.': 'Kjo llogari pret verifikimin nga administratori.',
+  'this account has been blocked. contact support for more info': 'Kjo llogari është bllokuar. Kontaktoni mbështetjen.',
+  'this account is blocked. contact support.': 'Kjo llogari është bllokuar. Kontaktoni mbështetjen.',
+  'user has been blocked. contact support for more info': 'Kjo llogari është bllokuar. Kontaktoni mbështetjen.',
+  'this account is currently disabled. please login again to enable it.': 'Kjo llogari është çaktivizuar. Hyni përsëri për ta aktivizuar.',
+  'this account has been deleted. if you want to restore this account, create account with same email again':
+    'Kjo llogari është fshirë. Për ta rikthyer, krijoni një llogari me të njëjtin email.',
+  'this email is not verified. please verify your email to access this resource.':
+    'Ky email nuk është verifikuar. Ju lutemi verifikoni email-in tuaj.',
+  'please login with your social account': 'Ju lutemi hyni me llogarinë tuaj sociale.',
+  'no email address associated with this account.': 'Asnjë adresë email nuk është e lidhur me këtë llogari.',
+  'failed to send reset email. please try again.': 'Dërgimi i email-it dështoi. Provoni përsëri.',
+  'failed to send verification email. try again.': 'Dërgimi i email-it të verifikimit dështoi. Provoni përsëri.',
+  'reset token is invalid or expired. please verify otp again.': 'Kodi i rivendosjes është i pavlefshëm ose ka skaduar. Verifikoni OTP përsëri.',
+  'invalid reset token.': 'Kodi i rivendosjes është i pavlefshëm.',
+  'token expired. please log in again.': 'Sesioni ka skaduar. Ju lutemi hyni përsëri.',
+  'password changed, please login again': 'Fjalëkalimi u ndryshua. Ju lutemi hyni përsëri.',
+  'unauthorized access': 'Qasje e paautorizuar.',
+  'unauthorized request': 'Kërkesë e paautorizuar.',
+  'you have no access to this route, forbidden!': 'Nuk keni qasje në këtë faqe.',
+  'user not found': 'Përdoruesi nuk u gjet.',
+  'user not found!': 'Përdoruesi nuk u gjet.',
+  'user not found.': 'Përdoruesi nuk u gjet.',
+  'full name or first/last name is required': 'Emri i plotë ose emri dhe mbiemri janë të detyrueshëm.',
+  'no profile image provided': 'Nuk u dërgua asnjë foto profili.',
+  'image upload failed': 'Ngarkimi i fotos dështoi.',
+  'faculty not found': 'Fakulteti nuk u gjet.',
+  'faculty not found with the provided id or name.': 'Fakulteti nuk u gjet.',
+  'department not found': 'Programi nuk u gjet.',
+  'subscription not found.': 'Abonimi nuk u gjet.',
+  // Quiz
+  'test not found': 'Testi nuk u gjet.',
+  'test not found.': 'Testi nuk u gjet.',
+  'session not found.': 'Kuizi nuk u gjet.',
+  'session to replace not found.': 'Kuizi që do të zëvendësohet nuk u gjet.',
+  'invalid replacesessionid.': 'Kuizi që do të zëvendësohet është i pavlefshëm.',
+  'quiz already completed.': 'Kuizi është përfunduar tashmë.',
+  'quiz has expired.': 'Koha e kuizit ka skaduar.',
+  'quiz is not completed yet.': 'Kuizi nuk është përfunduar ende.',
+  'quiz not completed.': 'Kuizi nuk është përfunduar ende.',
+  'quiz is not in progress.': 'Kuizi nuk është në vazhdim.',
+  'completed quiz sessions cannot be deleted.': 'Kuizet e përfunduara nuk mund të fshihen.',
+  'question not found.': 'Pyetja nuk u gjet.',
+  'question index is required.': 'Numri i pyetjes është i detyrueshëm.',
+  'invalid index.': 'Numri i pyetjes është i pavlefshëm.',
+  'invalid question index.': 'Numri i pyetjes është i pavlefshëm.',
+  'no more questions.': 'Nuk ka më pyetje.',
+  'no active questions available for this test.': 'Ky test nuk ka pyetje aktive.',
+  'no questions available for the selected filters.': 'Nuk ka pyetje për zgjedhjet e bëra.',
+  'quiz creation is already in progress. please try again.': 'Kuizi po krijohet. Provoni përsëri pas pak.',
+  'this test has no duration. only untimed mode is available.': 'Ky test nuk ka kohëzgjatje. Mund të zgjidhet vetëm pa kohë.',
+};
+
+const translateKnownMessageToSq = (message: string): string | undefined => {
+  const lower = (message || '').trim().toLowerCase();
+  if (TOP_LEVEL_SQ[lower]) return TOP_LEVEL_SQ[lower];
+  const wait = lower.match(/^please wait (\d+) seconds? before requesting a new code\.?$/);
+  if (wait) return `Ju lutemi prisni ${wait[1]} sekonda para se të kërkoni një kod të ri.`;
+  return undefined;
 };
 
 /** Normalizes any language hint ("sq", "sq-AL", "al", "albanian", "en-US", "english") to "sq" | "en". */
@@ -143,7 +213,19 @@ const resolveErrorCodeAndLocalization = (
     };
   }
 
-  if (lower.includes("password didn't match") || lower.includes('user not found with this email') || lower.includes('invalid credentials')) {
+  if (lower.includes('quiz already completed')) {
+    return { errorCode: 'QUIZ_ALREADY_COMPLETED', localizedMessage: isSq ? 'Kuizi është përfunduar tashmë.' : message };
+  }
+  if (lower.includes('quiz is not completed yet') || lower.includes('quiz not completed')) {
+    return { errorCode: 'QUIZ_NOT_COMPLETED', localizedMessage: isSq ? 'Kuizi nuk është përfunduar ende.' : message };
+  }
+  if (lower.includes('this test has no duration')) {
+    return {
+      errorCode: 'TIMED_NOT_AVAILABLE',
+      localizedMessage: isSq ? 'Ky test nuk ka kohëzgjatje. Mund të zgjidhet vetëm pa kohë.' : message,
+    };
+  }
+  if (lower.includes('invalid email or password') || lower.includes("password didn't match") || lower.includes('user not found with this email') || lower.includes('invalid credentials')) {
     return {
       errorCode: 'INVALID_CREDENTIALS',
       localizedMessage: isSq ? 'Email-i ose fjalëkalimi është i pasaktë.' : message,
@@ -246,9 +328,10 @@ export const globalErrorHandler: ErrorRequestHandler = (err, req, res, next): vo
     reqLang
   );
   customError.errorCode = customError.errorCode || errorCode;
+  // Specific translations first, then the dictionary of every student-facing message
   customError.message =
-    reqLang === 'sq' && TOP_LEVEL_SQ[(customError.message || '').toLowerCase()]
-      ? TOP_LEVEL_SQ[customError.message.toLowerCase()]
+    reqLang === 'sq' && localizedMessage === customError.message
+      ? translateKnownMessageToSq(customError.message) ?? localizedMessage
       : localizedMessage;
 
   if (reqLang === 'sq' && customError.errors) {
