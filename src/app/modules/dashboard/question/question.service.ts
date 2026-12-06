@@ -712,6 +712,7 @@ const getAllTestArchive = async (input: TTestListInput) => {
                             year: 1,
                             access: 1,
                             status: 1,
+                            durationMinutes: 1,
                             createdAt: 1,
                             totalQuestions: 1,
                             subjects: "$subjectsDetails",
@@ -763,6 +764,7 @@ const getAllTestArchive = async (input: TTestListInput) => {
         totalQuestions: item.totalQuestions ?? 0,
         access: item.access ?? null,
         status: item.status ?? null,
+        durationMinutes: item.durationMinutes ?? null,
         createdAt: item.createdAt,
         subjectName: item.subject?.name ?? null,
         facultyName: item.faculty?.name ?? null,
@@ -1099,10 +1101,17 @@ const updateQuestion = async (questionId: string, payload: any, files?: any) => 
         throw new NotFoundError("Question not found");
     }
 
-    let questionImageUrl = question.questionImageUrl;
+    let questionImageUrl: string | null | undefined = question.questionImageUrl;
     if (files?.question_image?.[0]) {
         const uploaded = await uploadToCloudinary(files.question_image[0], "question_images");
         questionImageUrl = uploaded.secure_url;
+    } else if (
+        payload.questionImageUrl === null ||
+        payload.questionImageUrl === "" ||
+        payload.removeQuestionImage === true ||
+        payload.removeQuestionImage === "true"
+    ) {
+        questionImageUrl = null;
     }
 
     let options = payload.options || question.options;
@@ -1123,6 +1132,8 @@ const updateQuestion = async (questionId: string, payload: any, files?: any) => 
             } else if (question.options[i] && question.options[i].imageUrl && options[i].imageUrl === undefined) {
                 // preserve old image if not explicitly replaced or removed
                 options[i].imageUrl = question.options[i].imageUrl;
+            } else if (options[i].imageUrl === "" || options[i].imageUrl === null) {
+                options[i].imageUrl = null;
             }
 
             const opt = options[i];
@@ -1141,7 +1152,16 @@ const updateQuestion = async (questionId: string, payload: any, files?: any) => 
         }
     }
 
-    let explanationImageUrl = payload.explanationImageUrl !== undefined ? payload.explanationImageUrl : question.explanationImageUrl;
+    let explanationImageUrl: string | null | undefined =
+        payload.explanationImageUrl !== undefined ? payload.explanationImageUrl : question.explanationImageUrl;
+    if (
+        payload.explanationImageUrl === null ||
+        payload.explanationImageUrl === "" ||
+        payload.removeExplanationImage === true ||
+        payload.removeExplanationImage === "true"
+    ) {
+        explanationImageUrl = null;
+    }
     if (files?.explanation_image?.[0] && files.explanation_image[0].size > 0) {
         const uploadedExp = await uploadToCloudinary(files.explanation_image[0], "question_images");
         explanationImageUrl = uploadedExp.secure_url;
@@ -1338,10 +1358,17 @@ const updatePassage = async (passageId: string, payload: any, files?: any) => {
         throw new NotFoundError("Passage not found");
     }
 
-    let passageImageUrl = passage.passageImageUrl;
+    let passageImageUrl: string | null | undefined = passage.passageImageUrl;
     if (files?.passage_image?.[0]) {
         const uploaded = await uploadToCloudinary(files.passage_image[0], "passage_images");
         passageImageUrl = uploaded.secure_url;
+    } else if (
+        payload.passageImageUrl === null ||
+        payload.passageImageUrl === "" ||
+        payload.removePassageImage === true ||
+        payload.removePassageImage === "true"
+    ) {
+        passageImageUrl = null;
     }
 
     if (payload.passageCode && payload.passageCode !== passage.passageCode) {
@@ -1401,6 +1428,10 @@ const createTest = async (payload: any) => {
         testType: payload.testType,
         access: payload.access,
         status: payload.status || "published",
+        durationMinutes:
+            payload.durationMinutes !== undefined && payload.durationMinutes !== null && payload.durationMinutes !== ""
+                ? Number(payload.durationMinutes)
+                : null,
     };
 
     if (payload.subject && mongoose.isValidObjectId(payload.subject)) {
