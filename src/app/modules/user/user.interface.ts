@@ -32,6 +32,7 @@ export interface IUser extends Document {
   plan?: string;
   faculty?: string | null;
   activeProgram?: string | null;
+  electiveSubject?: Types.ObjectId | null;
   purchasedFaculties?: Types.ObjectId[];
   purchasedPrograms?: Types.ObjectId[];
   subscription?: Types.ObjectId;

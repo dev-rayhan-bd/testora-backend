@@ -370,6 +370,15 @@ const choosePlan = async (
   return null;
 };
 
+const updateElectiveSubject = async (user: IUser, electiveSubjectId?: string | null) => {
+  const value =
+    electiveSubjectId && Types.ObjectId.isValid(electiveSubjectId)
+      ? new Types.ObjectId(electiveSubjectId)
+      : null;
+  await User.findByIdAndUpdate(user._id, { $set: { electiveSubject: value } });
+  return { electiveSubjectId: value ? value.toString() : null };
+};
+
 
 const getUserPlan = async (user: IUser) => {
   let faculty = null;
@@ -428,6 +437,7 @@ export const userService = {
   createAccount,
   choosePlan,
   getUserPlan,
+  updateElectiveSubject,
   updateUserLanguage,
   updateUserProfileImage,
   removeUserProfileImage,

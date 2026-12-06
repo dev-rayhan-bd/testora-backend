@@ -652,9 +652,24 @@ const startFullSimulationQuizImpl = async (user: IUser, testId: string, payload:
     })
   );
 
-  const idsToDelete = [sessionToReplaceId, explicitReplaceId].filter(
-    (id): id is Types.ObjectId => Boolean(id)
-  );
+  const idsToDelete: Types.ObjectId[] = [];
+  if (sessionToReplaceId) {
+    idsToDelete.push(sessionToReplaceId);
+  }
+  let replacementSkipped = false;
+  if (explicitReplaceId) {
+    const contextFilter = buildContextLimitFilter(
+      user._id,
+      ((test as any).examType || user.plan) as string,
+      activeProgramId
+    );
+    const currentActiveCount = await QuizSession.countDocuments(contextFilter);
+    if (currentActiveCount >= sessionLimit) {
+      idsToDelete.push(explicitReplaceId);
+    } else {
+      replacementSkipped = true;
+    }
+  }
 
   // Create the new attempt and delete the replaced one(s) atomically:
   // if either step fails, nothing changes and the old session survives.
@@ -693,6 +708,7 @@ const startFullSimulationQuizImpl = async (user: IUser, testId: string, payload:
     currentIndex: 0,
     currentQuestionId: questionIds[0],
     isRestarted: Boolean(sessionToReplaceId),
+    ...(explicitReplaceId ? { replacementSkipped } : {}),
   };
 };
 
@@ -972,7 +988,23 @@ const startQuizImpl = async (user: IUser, payload: TQuizSessionPayload) => {
     })
   );
 
-  const session = await createSessionAndReplace(user._id, explicitReplaceId ? [explicitReplaceId] : [], {
+  let practiceReplaceIds: Types.ObjectId[] = [];
+  let replacementSkipped = false;
+  if (explicitReplaceId) {
+    const contextFilter = buildContextLimitFilter(
+      user._id,
+      user.plan as string,
+      activeProgramId
+    );
+    const currentActiveCount = await QuizSession.countDocuments(contextFilter);
+    if (currentActiveCount >= sessionLimit) {
+      practiceReplaceIds = [explicitReplaceId];
+    } else {
+      replacementSkipped = true;
+    }
+  }
+
+  const session = await createSessionAndReplace(user._id, practiceReplaceIds, {
     user: user._id,
     title: subjectTitle || "Subject Practice",
     mode: isUntimed ? "untimed" : "timed",
@@ -1006,6 +1038,7 @@ const startQuizImpl = async (user: IUser, payload: TQuizSessionPayload) => {
     mode: isUntimed ? "untimed" : "timed",
     currentIndex: 0,
     currentQuestionId: questionIds[0],
+    ...(explicitReplaceId ? { replacementSkipped } : {}),
   };
 };
 

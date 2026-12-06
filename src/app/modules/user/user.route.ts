@@ -46,6 +46,18 @@ userRouter.get(
   userController.getUserPlanIntoDb,
 );
 
+userRouter.patch(
+  '/elective-subject',
+  authMiddleware(USER_ROLE.STUDENT),
+  userController.updateElectiveSubject,
+);
+
+userRouter.post(
+  '/elective-subject',
+  authMiddleware(USER_ROLE.STUDENT),
+  userController.updateElectiveSubject,
+);
+
 
 userRouter.patch(
   '/update-profile',

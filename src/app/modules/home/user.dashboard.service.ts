@@ -59,8 +59,12 @@ const buildProgramFilter = (
 };
 
 const getExamReadiness = async (user: IUser, query: Record<string, unknown> = {}) => {
-    const sevenDaysAgo = new Date();
+    const now = new Date();
+    const sevenDaysAgo = new Date(now);
     sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
+    const thirtyDaysAgo = new Date(now);
+    thirtyDaysAgo.setDate(thirtyDaysAgo.getDate() - 29);
+    thirtyDaysAgo.setHours(0, 0, 0, 0);
 
     const selectedCategory =
         (query.category as string) ||
@@ -79,46 +83,241 @@ const getExamReadiness = async (user: IUser, query: Record<string, unknown> = {}
         Object.assign(sessionFilter, programMatch);
     }
 
-    // Fetch all completed sessions for this user & category (including Free period results)
+    // Fetch ALL completed sessions chronologically (oldest -> newest) for cumulative & 30-day calculations
     const completedSessions = await QuizSession.find(sessionFilter)
-        .select("correctCount totalQuestions completedAt startedAt durationSeconds testId attempts")
+        .select("correctCount totalQuestions completedAt startedAt durationSeconds testId attempts questionIds questionSubjectMap")
         .sort({ completedAt: 1 })
         .lean();
 
-    const recentSessions = (completedSessions as any[]).filter(
-        (s) => s.completedAt && new Date(s.completedAt) >= sevenDaysAgo
+    const recent30Sessions = (completedSessions as any[]).filter(
+        (s) => s.completedAt && new Date(s.completedAt) >= thirtyDaysAgo
     );
 
-    // 1. 7-day Stats calculation (strictly from answered questions, never totalQuestions)
-    let questionsPracticed = 0;
-    let correctAnswers = 0;
-    let studyTimeSeconds = 0;
+    // 1. Cumulative All-Time Unique Questions & Latest Result (Section 15.A.4 & 15.A.5)
+    const latestQuestionMap = new Map<
+        string,
+        { subjectId: string; status: "correct" | "incorrect" | "unanswered" }
+    >();
 
-    for (const s of recentSessions as any[]) {
+    // 2. Rolling 30-Day Totals (Section 15.A.6 & 15.A.7)
+    let questionsPracticed30 = 0;
+    let correctAnswers30 = 0;
+    let studyTimeSeconds30 = 0;
+    const subject30Map: Record<string, { correct: number; total: number; practiced: number }> = {};
+
+    for (const s of completedSessions as any[]) {
         const uniqueAttempts = getUniqueAttempts(s.attempts || []);
-        const answered = uniqueAttempts.length;
-        const correct = uniqueAttempts.filter((a: any) => a.isCorrect).length;
-        questionsPracticed += answered;
-        correctAnswers += Math.min(correct, answered);
+        const attemptByQ = new Map<string, any>();
+        const qToSub = new Map<string, string>();
 
-        if (s.completedAt && s.startedAt) {
-            const timeDiff = Math.max(0, Math.floor((new Date(s.completedAt).getTime() - new Date(s.startedAt).getTime()) / 1000));
-            studyTimeSeconds += (s.durationSeconds && s.durationSeconds < 86400) ? Math.min(timeDiff, s.durationSeconds) : timeDiff;
-        } else if (s.durationSeconds && s.durationSeconds < 86400) {
-            studyTimeSeconds += s.durationSeconds;
+        for (const m of s.questionSubjectMap || []) {
+            if (m?.questionId && m?.subjectId) {
+                qToSub.set(m.questionId.toString(), m.subjectId.toString());
+            }
+        }
+        for (const a of uniqueAttempts) {
+            if (a?.questionId) {
+                const qIdStr = a.questionId.toString();
+                attemptByQ.set(qIdStr, a);
+                if (a.subjectId && !qToSub.has(qIdStr)) {
+                    qToSub.set(qIdStr, a.subjectId.toString());
+                }
+            }
+        }
+
+        const qList: string[] = (s.questionIds || []).map((id: any) => id.toString());
+        if (qList.length > 0) {
+            for (const qIdStr of qList) {
+                const att = attemptByQ.get(qIdStr);
+                const subId = att?.subjectId?.toString() || qToSub.get(qIdStr) || "";
+                if (!subId) continue;
+                const status: "correct" | "incorrect" | "unanswered" = att
+                    ? att.isCorrect
+                        ? "correct"
+                        : "incorrect"
+                    : "unanswered";
+                latestQuestionMap.set(qIdStr, { subjectId: subId, status });
+            }
+        } else {
+            for (const att of uniqueAttempts) {
+                if (att?.questionId && att?.subjectId) {
+                    latestQuestionMap.set(att.questionId.toString(), {
+                        subjectId: att.subjectId.toString(),
+                        status: att.isCorrect ? "correct" : "incorrect",
+                    });
+                }
+            }
+        }
+
+        // Rolling 30-day aggregation
+        if (s.completedAt && new Date(s.completedAt) >= thirtyDaysAgo) {
+            const answered = uniqueAttempts.length;
+            const correct = uniqueAttempts.filter((a: any) => a.isCorrect).length;
+            questionsPracticed30 += answered;
+            correctAnswers30 += Math.min(correct, answered);
+
+            if (s.completedAt && s.startedAt) {
+                const timeDiff = Math.max(0, Math.floor((new Date(s.completedAt).getTime() - new Date(s.startedAt).getTime()) / 1000));
+                studyTimeSeconds30 += (s.durationSeconds && s.durationSeconds < 86400) ? Math.min(timeDiff, s.durationSeconds) : timeDiff;
+            } else if (s.durationSeconds && s.durationSeconds < 86400) {
+                studyTimeSeconds30 += s.durationSeconds;
+            }
+
+            if (qList.length > 0) {
+                for (const qIdStr of qList) {
+                    const att = attemptByQ.get(qIdStr);
+                    const subId = att?.subjectId?.toString() || qToSub.get(qIdStr) || "";
+                    if (!subId) continue;
+                    if (!subject30Map[subId]) {
+                        subject30Map[subId] = { correct: 0, total: 0, practiced: 0 };
+                    }
+                    subject30Map[subId].total += 1;
+                    if (att) {
+                        subject30Map[subId].practiced += 1;
+                        if (att.isCorrect) subject30Map[subId].correct += 1;
+                    }
+                }
+            } else {
+                for (const att of uniqueAttempts) {
+                    const subId = att.subjectId?.toString();
+                    if (!subId) continue;
+                    if (!subject30Map[subId]) {
+                        subject30Map[subId] = { correct: 0, total: 0, practiced: 0 };
+                    }
+                    subject30Map[subId].total += 1;
+                    subject30Map[subId].practiced += 1;
+                    if (att.isCorrect) subject30Map[subId].correct += 1;
+                }
+            }
         }
     }
-    // Safety invariant: correctAnswers can never exceed questionsPracticed
-    correctAnswers = Math.min(correctAnswers, questionsPracticed);
+    correctAnswers30 = Math.min(correctAnswers30, questionsPracticed30);
 
-    const hours = Math.floor(studyTimeSeconds / 3600);
-    const minutes = Math.floor((studyTimeSeconds % 3600) / 60);
+    // Aggregate cumulative unique questions per subject
+    const cumulativeSubjectMap: Record<string, { uniqueQuestions: number; latestCorrect: number }> = {};
+    for (const entry of latestQuestionMap.values()) {
+        if (!cumulativeSubjectMap[entry.subjectId]) {
+            cumulativeSubjectMap[entry.subjectId] = { uniqueQuestions: 0, latestCorrect: 0 };
+        }
+        cumulativeSubjectMap[entry.subjectId].uniqueQuestions += 1;
+        if (entry.status === "correct") {
+            cumulativeSubjectMap[entry.subjectId].latestCorrect += 1;
+        }
+    }
+
+    const hours = Math.floor(studyTimeSeconds30 / 3600);
+    const minutes = Math.floor((studyTimeSeconds30 % 3600) / 60);
     const studyTimeFormatted = `${hours}h ${minutes}m`;
+    const mockTestsCompleted = (recent30Sessions as any[]).filter((s) => Boolean(s.testId)).length;
 
-    const mockTestsCompleted = (recentSessions as any[]).filter((s) => Boolean(s.testId)).length;
+    let subjects = await Subject.find({
+        examType: (selectedCategory || user.plan) as TExamTypes,
+        $or: [{ isActive: true }, { isActive: { $exists: false } }],
+    })
+        .select("_id name nameInEnglish nameInAlbanian slug isMandatory")
+        .lean();
 
-    // 2. Readiness percent
-    const readinessPercent = questionsPracticed > 0 ? Math.round((correctAnswers / questionsPracticed) * 100) : 0;
+    if (subjects.length === 0) {
+        subjects = await Subject.find({
+            examType: (selectedCategory || user.plan) as TExamTypes,
+        })
+            .select("_id name nameInEnglish nameInAlbanian slug isMandatory")
+            .lean();
+    }
+
+    const selectedElectiveId =
+        (query.electiveSubjectId as string) ||
+        (user.electiveSubject ? user.electiveSubject.toString() : null);
+
+    const T_THRESHOLD = 25;
+    const isMatura = (selectedCategory || user.plan) === EXAM_TYPES.MATURA;
+
+    const isMandatoryMaturaSubject = (sub: any): boolean => {
+        if (sub.isMandatory === true) return true;
+        const n = `${sub.name || ""} ${sub.nameInEnglish || ""} ${sub.nameInAlbanian || ""} ${sub.slug || ""}`.toLowerCase();
+        return (
+            n.includes("albanian") ||
+            n.includes("shqip") ||
+            n.includes("english") ||
+            n.includes("anglisht") ||
+            n.includes("anglez") ||
+            n.includes("math") ||
+            n.includes("matematik")
+        );
+    };
+
+    const subjectPerformance = (subjects as any[]).map((sub) => {
+        const subId = sub._id.toString();
+        const cum = cumulativeSubjectMap[subId] || { uniqueQuestions: 0, latestCorrect: 0 };
+        const s30 = subject30Map[subId] || { correct: 0, total: 0, practiced: 0 };
+
+        const overallPreparation =
+            Math.round((cum.latestCorrect / Math.max(cum.uniqueQuestions, T_THRESHOLD)) * 1000) / 10;
+        const contribution = (cum.latestCorrect / Math.max(cum.uniqueQuestions, T_THRESHOLD)) * 25;
+        const recentPerfPercent =
+            s30.total > 0 ? Math.round((s30.correct / s30.total) * 1000) / 10 : null;
+
+        const nameEn = sub.nameInEnglish || sub.name;
+        const nameSq = sub.nameInAlbanian || sub.name;
+        const name = user.language === "english" ? nameEn : nameSq;
+        const isMandatory = isMatura ? isMandatoryMaturaSubject(sub) : true;
+        const isSelectedElective = Boolean(selectedElectiveId && subId === selectedElectiveId);
+
+        return {
+            subjectId: subId,
+            name,
+            nameEn,
+            nameSq,
+            isMandatory,
+            isSelectedElective,
+            uniqueQuestions: cum.uniqueQuestions,
+            latestCorrect: cum.latestCorrect,
+            overallPreparation,
+            contribution: Math.round(contribution * 100) / 100,
+            recentPerformancePercent: recentPerfPercent,
+            practiced: s30.practiced,
+            correct: Math.min(s30.correct, s30.total),
+            total30: s30.total,
+            percent: Math.round(overallPreparation),
+        };
+    });
+
+    // Calculate Exam Readiness & Recent Performance
+    let readinessExact = 0;
+    let recentCorrectRelevant = 0;
+    let recentTotalRelevant = 0;
+
+    if (isMatura) {
+        const mandatoryList = subjectPerformance.filter((s) => s.isMandatory).slice(0, 3);
+        const electiveObj = selectedElectiveId
+            ? subjectPerformance.find((s) => s.subjectId === selectedElectiveId && !s.isMandatory)
+            : undefined;
+        const activeSubjects = electiveObj ? [...mandatoryList, electiveObj] : mandatoryList;
+
+        readinessExact = activeSubjects.reduce((acc, s) => acc + s.contribution, 0);
+        for (const s of activeSubjects) {
+            recentCorrectRelevant += s.correct;
+            recentTotalRelevant += s.total30;
+        }
+    } else {
+        const activeWithData = subjectPerformance.filter((s) => s.uniqueQuestions > 0);
+        if (activeWithData.length > 0) {
+            const totalQ = activeWithData.reduce((acc, s) => acc + Math.max(s.uniqueQuestions, T_THRESHOLD), 0);
+            const totalC = activeWithData.reduce((acc, s) => acc + s.latestCorrect, 0);
+            readinessExact = totalQ > 0 ? (totalC / totalQ) * 100 : 0;
+        }
+        for (const s of subjectPerformance) {
+            recentCorrectRelevant += s.correct;
+            recentTotalRelevant += s.total30;
+        }
+    }
+
+    const readinessPercent = Math.round(readinessExact);
+    const examReadinessPercent = Math.round(readinessExact * 10) / 10;
+    const recentPerformancePercent =
+        recentTotalRelevant > 0
+            ? Math.round((recentCorrectRelevant / recentTotalRelevant) * 1000) / 10
+            : null;
 
     // 3. Localized feedback message
     const isSq = user.language === "albanian";
@@ -128,58 +327,6 @@ const getExamReadiness = async (user: IUser, query: Record<string, unknown> = {}
     else if (readinessPercent >= 60) feedbackMessage = msgs.good;
     else if (readinessPercent >= 40) feedbackMessage = msgs.steady;
     else if (readinessPercent > 0) feedbackMessage = msgs.keepGoing;
-
-    // 4. Last 7 days Subject performance from deduplicated attempts
-    const subjectMap: Record<string, { practiced: number; correct: number }> = {};
-    for (const s of (recentSessions as any[])) {
-        const uniqueAttempts = getUniqueAttempts(s.attempts || []);
-        for (const att of uniqueAttempts) {
-            if (att.subjectId) {
-                const subId = att.subjectId.toString();
-                if (!subjectMap[subId]) {
-                    subjectMap[subId] = { practiced: 0, correct: 0 };
-                }
-                subjectMap[subId].practiced += 1;
-                if (att.isCorrect) {
-                    subjectMap[subId].correct += 1;
-                }
-            }
-        }
-    }
-
-    let subjects = await Subject.find({
-        examType: (selectedCategory || user.plan) as TExamTypes,
-        $or: [{ isActive: true }, { isActive: { $exists: false } }],
-    })
-        .select("_id name nameInEnglish nameInAlbanian")
-        .lean();
-
-    if (subjects.length === 0) {
-        subjects = await Subject.find({
-            examType: (selectedCategory || user.plan) as TExamTypes,
-        })
-            .select("_id name nameInEnglish nameInAlbanian")
-            .lean();
-    }
-
-    const subjectPerformance = (subjects as any[]).map((sub) => {
-        const stats = subjectMap[sub._id.toString()] || { practiced: 0, correct: 0 };
-        const practiced = stats.practiced;
-        const correct = Math.min(stats.correct, practiced);
-        const percent = practiced > 0 ? Math.round((correct / practiced) * 100) : 0;
-        const nameEn = sub.nameInEnglish || sub.name;
-        const nameSq = sub.nameInAlbanian || sub.name;
-        const name = user.language === "english" ? nameEn : nameSq;
-        return {
-            subjectId: sub._id.toString(),
-            name,
-            nameEn,
-            nameSq,
-            practiced,
-            correct,
-            percent,
-        };
-    });
 
     // 5. Recent progress (last 7 days) — counted from answered questions
     const dayLabels = ["S", "M", "T", "W", "T", "F", "S"];
@@ -216,20 +363,28 @@ const getExamReadiness = async (user: IUser, query: Record<string, unknown> = {}
 
     return {
         category: selectedCategory || null,
+        electiveSubjectId: selectedElectiveId,
         readinessPercent,
+        examReadinessPercent,
+        recentPerformance: {
+            percent: recentPerformancePercent,
+            correct: recentCorrectRelevant,
+            total: recentTotalRelevant,
+            period: "last 30 days",
+        },
         feedbackMessage,
         stats: {
-            questionsPracticed,
-            correctAnswers,
-            studyTimeSeconds,
+            questionsPracticed: questionsPracticed30,
+            correctAnswers: correctAnswers30,
+            studyTimeSeconds: studyTimeSeconds30,
             studyTimeFormatted,
             mockTestsCompleted,
         },
         subjectPerformance,
         recentProgress,
-        isCalculated: questionsPracticed > 0,
-        totalQuizzes: recentSessions.length,
-        basedOn: "last 7 days",
+        isCalculated: latestQuestionMap.size > 0,
+        totalQuizzes: completedSessions.length,
+        basedOn: "all time",
     };
 };
 

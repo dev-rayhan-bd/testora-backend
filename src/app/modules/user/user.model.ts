@@ -79,6 +79,11 @@ export const userSchema = new Schema<IUser>(
     },
     faculty: { type: String, default: null },
     activeProgram: { type: String, default: null },
+    electiveSubject: {
+      type: Schema.Types.ObjectId,
+      ref: 'Subject',
+      default: null,
+    },
     purchasedFaculties: [{
       type: Schema.Types.ObjectId,
       ref: 'Faculty',

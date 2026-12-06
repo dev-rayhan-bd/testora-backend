@@ -118,10 +118,22 @@ const removeUserProfileImage = asyncHandler(async (req: Request, res: Response) 
   });
 });
 
+const updateElectiveSubject = asyncHandler(async (req: Request, res: Response) => {
+  const electiveSubjectId = req.body?.electiveSubjectId ?? req.body?.electiveSubject ?? null;
+  const result = await userService.updateElectiveSubject(req.user, electiveSubjectId);
+  sendResponse(res, {
+    statusCode: StatusCodes.OK,
+    success: true,
+    message: 'Elective subject updated successfully',
+    data: result,
+  });
+});
+
 export const userController = {
   createAccountIntoDb,
   choosePlanIntoDb,
   getUserPlanIntoDb,
+  updateElectiveSubject,
   updateUserProfile,
   changeLanguageIntoDb,
   updateUserProfileImage,
