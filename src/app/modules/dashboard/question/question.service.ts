@@ -1095,7 +1095,25 @@ const createQuestion = async (payload: any, files?: any) => {
     return isBulk ? createdQuestions : createdQuestions[0];
 };
 
-const updateQuestion = async (questionId: string, payload: any, files?: any) => {
+const unwrapFormDataPayload = (rawPayload: any): Record<string, any> => {
+    if (!rawPayload || typeof rawPayload !== "object") return {};
+    if (rawPayload.data !== undefined) {
+        let parsed = rawPayload.data;
+        if (typeof parsed === "string") {
+            try {
+                parsed = JSON.parse(parsed);
+            } catch {
+                throw new BadRequestError("Invalid JSON string provided in `data` field");
+            }
+        }
+        const { data: _ignored, ...rest } = rawPayload;
+        return { ...(parsed && typeof parsed === "object" ? parsed : {}), ...rest };
+    }
+    return rawPayload;
+};
+
+const updateQuestion = async (questionId: string, rawPayload: any, files?: any) => {
+    const payload = unwrapFormDataPayload(rawPayload);
     const question = await Question.findById(questionId);
     if (!question) {
         throw new NotFoundError("Question not found");
@@ -1352,7 +1370,8 @@ const getPassageById = async (passageId: string) => {
     };
 };
 
-const updatePassage = async (passageId: string, payload: any, files?: any) => {
+const updatePassage = async (passageId: string, rawPayload: any, files?: any) => {
+    const payload = unwrapFormDataPayload(rawPayload);
     const passage = await Passage.findById(passageId);
     if (!passage) {
         throw new NotFoundError("Passage not found");
